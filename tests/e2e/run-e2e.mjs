@@ -1490,6 +1490,177 @@ try {
     await panPage.close();
   });
 
+  await runStep("12. Mobile iPhone 390x844 touch scrolling: WASM scrollback, SGR TUI wheel, 2D foreign pan, inertia & tap focus", async () => {
+    const touchCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const touchPage = await touchCtx.newPage();
+    const touchErrors = [];
+    touchPage.on("pageerror", (err) => touchErrors.push(err.message));
+    touchPage.on("console", (msg) => {
+      if (msg.type() === "error") touchErrors.push(msg.text());
+    });
+    await touchPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
+    await touchPage.waitForSelector(".rr-pane-canvas");
+
+    const touchRes = await touchPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const sid = app.activeSessionId;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const canvas = pane.canvas;
+      const vp = pane.viewportEl;
+
+      const touchAction = getComputedStyle(canvas).touchAction;
+
+      const dispatchTouch = (type, x, y, count = 1) => {
+        const pt = new Touch({ identifier: 1, target: canvas, clientX: x, clientY: y, pageX: x, pageY: y });
+        const touches = type === "touchend" ? [] : (count === 2
+          ? [pt, new Touch({ identifier: 2, target: canvas, clientX: x + 30, clientY: y, pageX: x + 30, pageY: y })]
+          : [pt]);
+        canvas.dispatchEvent(new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches,
+          targetTouches: touches,
+          changedTouches: [pt],
+        }));
+      };
+
+      const dragFinger = async (x0, y0, x1, y1, steps = 6) => {
+        dispatchTouch("touchstart", x0, y0);
+        for (let i = 1; i <= steps; i++) {
+          await new Promise((r) => setTimeout(r, 12));
+          dispatchTouch("touchmove", x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps);
+        }
+        dispatchTouch("touchend", x1, y1);
+      };
+
+      const rect = canvas.getBoundingClientRect();
+      const midX = rect.left + rect.width * 0.5;
+      const midY = rect.top + rect.height * 0.5;
+
+      // 1) Owned mobile pane with 120 lines of scrollback: finger swipe DOWN scrolls UP into history, swipe UP returns to live bottom!
+      let bulk = "";
+      for (let i = 1; i <= 120; i++) bulk += `line-${i}\r\n`;
+      app._handlePtyOutput(bid, new TextEncoder().encode(bulk));
+      const offBefore = app.wasm.viewportOffset(pane.handle);
+      await dragFinger(midX, midY - 80, midX, midY + 120, 6);
+      const offAfterSwipeDown = app.wasm.viewportOffset(pane.handle);
+      await new Promise((r) => setTimeout(r, 180));
+      const offAfterInertia = app.wasm.viewportOffset(pane.handle);
+      // Swipe UP strongly to return back to live bottom (viewportOffset === 0)
+      await dragFinger(midX, midY + 180, midX, midY - 260, 8);
+      await new Promise((r) => setTimeout(r, 220));
+      const offAfterSwipeUp = app.wasm.viewportOffset(pane.handle);
+
+      // 2) Owned mobile pane running SGR mouse-tracking TUI (?1003h ?1006h): finger swipe emits SGR wheel 64 (up) and 65 (down)!
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?1003h\x1b[?1006h"));
+      const sgrSent = [];
+      const origSend = app.transport.sendInput.bind(app.transport);
+      app.transport.sendInput = (b, d) => { sgrSent.push(d); return origSend(b, d); };
+      await dragFinger(midX, midY - 60, midX, midY + 60, 4);
+      const sgrUp = sgrSent.filter((s) => /^\x1b\[<64;\d+;\d+M$/.test(s)).length;
+      sgrSent.length = 0;
+      await dragFinger(midX, midY + 60, midX, midY - 60, 4);
+      const sgrDown = sgrSent.filter((s) => /^\x1b\[<65;\d+;\d+M$/.test(s)).length;
+      app.transport.sendInput = origSend;
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?1003l\x1b[?1006l"));
+
+      // 3) 2-finger pinch must NOT scroll or focus IME, and tap-to-stop-inertia must NOT focus IME!
+      app.imeEl.blur();
+      const offBeforePinch = app.wasm.viewportOffset(pane.handle);
+      dispatchTouch("touchstart", midX, midY, 2);
+      dispatchTouch("touchmove", midX, midY + 80, 2);
+      dispatchTouch("touchend", midX, midY + 80, 1);
+      const pinchDidNotScrollOrFocus =
+        app.wasm.viewportOffset(pane.handle) === offBeforePinch && document.activeElement !== app.imeEl;
+
+      // Flick to start inertia, then tap immediately to halt coasting -> must NOT focus IME!
+      await dragFinger(midX, midY - 80, midX, midY + 120, 4);
+      app.imeEl.blur();
+      dispatchTouch("touchstart", midX, midY);
+      dispatchTouch("touchend", midX, midY);
+      const stopTapDidNotFocusIme = document.activeElement !== app.imeEl;
+      app.wasm.scrollToBottom(pane.handle);
+
+      // 4) Foreign-owned oversized 243x65 TUI on iPhone 390x844:
+      //    opens at bottom chat bar, finger drags pan vertically & horizontally, and returns cleanly to bottom!
+      const viewBlk = app.views.get(sid).windows[0].layers[0].blocks.find((b) => b.block_id === bid);
+      viewBlk.owner = "client:foreign-desktop";
+      app._handleBlockLifecycle({ type: "block.geometry", block_id: bid, cols: 243, rows: 65 });
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?25l\x1b[65;1HCHAT_INPUT_BAR_IPHONE"));
+      const maxY = vp.scrollHeight - vp.clientHeight;
+      const maxX = vp.scrollWidth - vp.clientWidth;
+      const foreignStartTop = vp.scrollTop;
+
+      // Finger swipe DOWN (scrolls up toward row 0) + swipe LEFT (pans right across columns)
+      await dragFinger(midX + 80, midY - 120, midX - 80, midY + 120, 6);
+      await new Promise((r) => setTimeout(r, 120));
+      const foreignAfterPanTop = vp.scrollTop;
+      const foreignAfterPanLeft = vp.scrollLeft;
+      const foreignPanYRenderer = pane.renderer.panY;
+      const foreignFollowPaused = pane.panFollowBottom;
+
+      // Finger swipe UP (returns all the way to bottom chat bar!)
+      await dragFinger(midX, midY + 200, midX, midY - 260, 8);
+      await new Promise((r) => setTimeout(r, 260));
+      const foreignBackAtBottom = vp.scrollTop;
+      const foreignFollowRestored = pane.panFollowBottom;
+
+      return {
+        touchAction,
+        offBefore,
+        offAfterSwipeDown,
+        offAfterInertia,
+        offAfterSwipeUp,
+        sgrUp,
+        sgrDown,
+        pinchDidNotScrollOrFocus,
+        stopTapDidNotFocusIme,
+        maxX,
+        maxY,
+        foreignStartTop,
+        foreignAfterPanTop,
+        foreignAfterPanLeft,
+        foreignPanYRenderer,
+        foreignFollowPaused,
+        foreignBackAtBottom,
+        foreignFollowRestored,
+        tapX: midX,
+        tapY: midY,
+      };
+    });
+
+    // Real Playwright touchscreen.tap() exercises the full browser touchstart -> touchend -> mousedown -> mouseup pipeline!
+    await touchPage.evaluate(() => window.__rexRuneApp.imeEl.blur());
+    await touchPage.touchscreen.tap(touchRes.tapX, touchRes.tapY);
+    const imeFocusedAfterRealTap = await touchPage.evaluate(() => document.activeElement === window.__rexRuneApp.imeEl);
+
+    assert.equal(touchRes.touchAction, "pinch-zoom", "Canvas must set touch-action: pinch-zoom to prevent page bounce while keeping 2-finger zoom");
+    assert.equal(touchRes.offBefore, 0, "Starts at live bottom");
+    assert.ok(touchRes.offAfterSwipeDown >= 5, `Finger swipe down must scroll UP into WASM scrollback, got ${touchRes.offAfterSwipeDown}`);
+    assert.ok(touchRes.offAfterInertia > touchRes.offAfterSwipeDown, `Touch inertia must coast strictly farther (${touchRes.offAfterInertia} vs ${touchRes.offAfterSwipeDown})`);
+    assert.ok(touchRes.offAfterSwipeUp < touchRes.offAfterInertia, `Finger swipe up must scroll back toward bottom (${touchRes.offAfterSwipeUp} vs ${touchRes.offAfterInertia})`);
+    assert.ok(touchRes.sgrUp >= 2, `Finger swipe down in SGR mouse mode must emit wheel-up (64), got ${touchRes.sgrUp}`);
+    assert.ok(touchRes.sgrDown >= 2, `Finger swipe up in SGR mouse mode must emit wheel-down (65), got ${touchRes.sgrDown}`);
+    assert.equal(touchRes.pinchDidNotScrollOrFocus, true, "Two-finger pinch must not scroll terminal or focus IME");
+    assert.equal(touchRes.stopTapDidNotFocusIme, true, "Tapping to halt inertia coasting must not pop open mobile keyboard");
+    assert.equal(imeFocusedAfterRealTap, true, "Real Playwright touchscreen.tap() must keep IME sink focused after synthetic mousedown/mouseup");
+    assert.ok(touchRes.maxX > 200 && touchRes.maxY > 50, `Expected oversized foreign 243x65 extents on iPhone, got ${touchRes.maxX}x${touchRes.maxY}`);
+    assert.ok(Math.abs(touchRes.foreignStartTop - touchRes.maxY) <= 4, "Oversized foreign TUI on iPhone must open at bottom chat bar");
+    assert.ok(touchRes.foreignAfterPanTop < touchRes.maxY - 30, "Finger swipe down on foreign pane must pan upward");
+    assert.ok(touchRes.foreignAfterPanLeft > 30, "Finger swipe left on foreign pane must pan horizontally");
+    assert.ok(Math.abs(touchRes.foreignPanYRenderer - touchRes.foreignAfterPanTop) <= 4, "WebGL2 panY must stay synced during touch pan");
+    assert.equal(touchRes.foreignFollowPaused, false, "Swiping down on foreign pane must pause auto-follow");
+    assert.ok(Math.abs(touchRes.foreignBackAtBottom - touchRes.maxY) <= 4, "Swiping back up must reach bottom chat bar on iPhone");
+    assert.equal(touchRes.foreignFollowRestored, true, "Swiping back to bottom must restore auto-follow");
+    assert.deepEqual(touchErrors, [], `iPhone touch E2E errors: ${touchErrors.join("; ")}`);
+    await touchCtx.close();
+  });
+
   console.log(`\nALL ${results.length} E2E SUITES PASSED.`);
 } finally {
   await browser.close();

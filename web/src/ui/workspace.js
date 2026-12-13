@@ -2984,6 +2984,7 @@ export class RexRuneWorkspace {
 
     canvas.addEventListener("mousedown", (ev) => {
       if (!pane.renderer || !this.wasm) return;
+      ev.preventDefault();
       this._focusBlock(pane.blockId);
       const rect = canvas.getBoundingClientRect();
       const { row, col } = pane.renderer.pointToCell(ev.clientX - rect.left, ev.clientY - rect.top);
@@ -3143,6 +3144,206 @@ export class RexRuneWorkspace {
       this.wasm.scrollLines(pane.handle, lines);
       pane.dirty = true;
     }, { passive: false, signal });
+
+    // Single-finger touch scrolling & inertia for iOS Safari / Android mobile browsers:
+    // pans oversized foreign-owned viewports (2D), seamlessly transitions into WASM scrollback
+    // history or SGR mouse-wheel events for full-screen TUIs, preserves 2-finger pinch-zoom,
+    // and keeps quick taps focusing the IME input to open the mobile keyboard.
+    const touch = {
+      active: false,
+      moved: false,
+      stoppedInertia: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      lastY: 0,
+      lastTime: 0,
+      vx: 0,
+      vy: 0,
+      accumY: 0,
+      inertiaRaf: 0,
+    };
+    const stopInertia = () => {
+      if (touch.inertiaRaf) {
+        cancelAnimationFrame(touch.inertiaRaf);
+        touch.inertiaRaf = 0;
+      }
+    };
+    signal.addEventListener("abort", stopInertia, { once: true });
+
+    const applyTouchDelta = (scrollDx, scrollDy, clientX, clientY, { coasting = false } = {}) => {
+      if (!this.wasm || !pane.renderer) return false;
+      const vp = pane.viewportEl;
+      const maxY = vp ? Math.max(0, vp.scrollHeight - vp.clientHeight) : 0;
+      const maxX = vp ? Math.max(0, vp.scrollWidth - vp.clientWidth) : 0;
+      const ch = pane.renderer.cellCssH || 16;
+      let pannedX = false;
+      let panned = false;
+      let moved = false;
+      let remY = scrollDy;
+
+      const panVertical = (deltaY) => {
+        if (!vp || maxY <= 0 || deltaY === 0) return deltaY;
+        const prevT = vp.scrollTop;
+        const nextT = Math.max(0, Math.min(maxY, prevT + deltaY));
+        const consumed = nextT - prevT;
+        if (Math.abs(consumed) >= 0.5) {
+          vp.scrollTop = nextT;
+          pane._progScrollTop = -1;
+          const tol = Math.max(24, ch * 1.5);
+          pane.panFollowBottom = (maxY - nextT) <= tol;
+          panned = true;
+        }
+        return deltaY - consumed;
+      };
+
+      if (vp && maxX > 0 && scrollDx !== 0) {
+        const nextL = Math.max(0, Math.min(maxX, vp.scrollLeft + scrollDx));
+        if (Math.abs(nextL - vp.scrollLeft) >= 0.5) {
+          vp.scrollLeft = nextL;
+          pannedX = true;
+          panned = true;
+        }
+      }
+      if (!pannedX && scrollDx !== 0) touch.vx = 0;
+
+      const scrollbackOff = this.wasm.viewportOffset ? this.wasm.viewportOffset(pane.handle) : 0;
+      const returnFromScrollback = scrollDy > 0 && scrollbackOff > 0 && (!vp || vp.scrollTop <= 0.5);
+      if (!returnFromScrollback) {
+        remY = panVertical(scrollDy);
+      }
+
+      if (remY !== 0) {
+        touch.accumY += remY;
+        const steps = Math.trunc(touch.accumY / ch);
+        if (steps !== 0) {
+          touch.accumY -= steps * ch;
+          const cm = this.wasm.cursorAndModes(pane.handle);
+          const mouseTracking = (cm.modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY)) !== 0;
+          if (mouseTracking && !this._isCopyMode(pane)) {
+            const rect = canvas.getBoundingClientRect();
+            const { row, col } = pane.renderer.pointToCell(clientX - rect.left, clientY - rect.top);
+            const btn = steps < 0 ? 64 : 65;
+            const count = Math.min(coasting ? 3 : 8, Math.abs(steps));
+            for (let i = 0; i < count; i++) {
+              this._sendMouseSgr(pane.blockId, btn, col + 1, row + 1, true, cm.modes);
+            }
+            moved = true;
+          } else {
+            const beforeOff = this.wasm.viewportOffset ? this.wasm.viewportOffset(pane.handle) : -1;
+            this.wasm.scrollLines(pane.handle, steps);
+            pane.dirty = true;
+            const afterOff = this.wasm.viewportOffset ? this.wasm.viewportOffset(pane.handle) : -1;
+            if (beforeOff !== afterOff) moved = true;
+            if (returnFromScrollback && afterOff === 0 && beforeOff >= 0 && steps > beforeOff && maxY > 0) {
+              // Carry leftover positive swipe distance right into foreign-viewport downward pan!
+              panVertical((steps - beforeOff) * ch + touch.accumY);
+              touch.accumY = 0;
+            } else if (beforeOff === afterOff) {
+              touch.vy = 0;
+            }
+          }
+        } else if (Math.abs(remY) > 0) {
+          moved = true;
+        }
+      }
+
+      if (panned && vp) {
+        pane._lastScrollTop = vp.scrollTop;
+        pane.savedPanX = vp.scrollLeft;
+        pane.savedPanY = vp.scrollTop;
+        pane.renderer.setPanOffset?.(vp.scrollLeft, vp.scrollTop);
+        if (pane.linkTipEl && !pane.linkTipEl.hidden) pane.linkTipEl.hidden = true;
+        pane.dirty = true;
+        moved = true;
+      }
+      return moved;
+    };
+
+    canvas.addEventListener("touchstart", (ev) => {
+      const wasCoasting = Boolean(touch.inertiaRaf);
+      stopInertia();
+      if (ev.touches.length !== 1) {
+        touch.active = false;
+        touch.stoppedInertia = false;
+        return;
+      }
+      const t = ev.touches[0];
+      touch.active = true;
+      touch.moved = false;
+      touch.stoppedInertia = wasCoasting;
+      touch.startX = t.clientX;
+      touch.startY = t.clientY;
+      touch.lastX = t.clientX;
+      touch.lastY = t.clientY;
+      touch.lastTime = performance.now();
+      touch.vx = 0;
+      touch.vy = 0;
+      touch.accumY = 0;
+    }, { passive: true, signal });
+
+    canvas.addEventListener("touchmove", (ev) => {
+      if (!touch.active || !this.wasm || !pane.renderer) return;
+      if (ev.touches.length !== 1) {
+        touch.active = false;
+        return;
+      }
+      const t = ev.touches[0];
+      if (!touch.moved && Math.hypot(t.clientX - touch.startX, t.clientY - touch.startY) < 6) {
+        return;
+      }
+      touch.moved = true;
+      if (ev.cancelable) ev.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(4, now - touch.lastTime);
+      const scrollDx = touch.lastX - t.clientX;
+      const scrollDy = touch.lastY - t.clientY;
+      const instVx = Math.max(-4, Math.min(4, scrollDx / dt));
+      const instVy = Math.max(-4, Math.min(4, scrollDy / dt));
+      touch.vx = touch.vx * 0.4 + instVx * 0.6;
+      touch.vy = touch.vy * 0.4 + instVy * 0.6;
+      touch.lastX = t.clientX;
+      touch.lastY = t.clientY;
+      touch.lastTime = now;
+      applyTouchDelta(scrollDx, scrollDy, t.clientX, t.clientY);
+    }, { passive: false, signal });
+
+    canvas.addEventListener("touchend", () => {
+      if (!touch.active) return;
+      touch.active = false;
+      if (!touch.moved) {
+        if (!touch.stoppedInertia) this._focusBlock(pane.blockId);
+        return;
+      }
+      if ((performance.now() - touch.lastTime) < 100 && Math.hypot(touch.vx, touch.vy) > 0.15) {
+        let prevTs = performance.now();
+        const cx = touch.lastX;
+        const cy = touch.lastY;
+        const coast = (ts) => {
+          if (!this.active || this.disposed || !pane.mounted || signal.aborted) {
+            touch.inertiaRaf = 0;
+            return;
+          }
+          const dt = Math.min(32, Math.max(1, ts - prevTs));
+          prevTs = ts;
+          const moved = applyTouchDelta(touch.vx * dt, touch.vy * dt, cx, cy, { coasting: true });
+          const decay = Math.pow(0.92, dt / 16);
+          touch.vx *= decay;
+          touch.vy *= decay;
+          if (moved && Math.hypot(touch.vx, touch.vy) >= 0.04) {
+            touch.inertiaRaf = requestAnimationFrame(coast);
+          } else {
+            touch.inertiaRaf = 0;
+          }
+        };
+        touch.inertiaRaf = requestAnimationFrame(coast);
+      }
+    }, { passive: true, signal });
+
+    canvas.addEventListener("touchcancel", () => {
+      touch.active = false;
+      stopInertia();
+    }, { passive: true, signal });
   }
 
   _openTerminalLink(link) {
