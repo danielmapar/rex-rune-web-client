@@ -1,0 +1,8 @@
+/target
+/node_modules
+/benchmarks/node_modules
+/dist
+/.dist-staging-*
+/.dist-prev-*
+*.log
+.DS_Store

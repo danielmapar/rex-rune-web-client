@@ -1,0 +1,30 @@
+{
+  "name": "rex-rune-web-client",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Ultra-fast Rust WebAssembly (+SIMD128) & Zero-Copy WebGL2 browser client for Superlogical Rex with 1:1 Rex Rune 0.19.0 parity.",
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./dist/rex-rune-client.js",
+    "./css": "./dist/rex-rune.css",
+    "./wasm": "./dist/rex_rune_wasm.wasm"
+  },
+  "scripts": {
+    "prepack": "npm run build",
+    "build": "node scripts/build.mjs",
+    "test:rust": "cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:e2e": "node tests/e2e/run-e2e.mjs",
+    "test": "npm run build && npm run test:rust && npm run test:unit && npm run test:e2e",
+    "bench": "node benchmarks/bench.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "axe-core": "4.13.0"
+  }
+}

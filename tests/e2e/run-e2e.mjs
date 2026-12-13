@@ -1,0 +1,1106 @@
+#!/usr/bin/env node
+// Comprehensive Headless Chromium E2E + axe-core Accessibility Suite for rex-rune-web-client.
+// Exercises every Rex Rune 0.19.0 feature and every Round 1 regression guard end-to-end.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+const playwright = require("@playwright/test");
+const axeSource = fs.readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".json": "application/json",
+};
+
+const server = http.createServer((req, res) => {
+  const urlPath = (req.url || "/").split("?")[0];
+  if (urlPath === "/__e2e__/axe.min.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+    res.end(axeSource);
+    return;
+  }
+  if (urlPath === "/custom/targets") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ targets: [{ id: "drv-1", label: "Driver", available: true }] }));
+    return;
+  }
+  const filePath = path.resolve(ROOT, "." + urlPath);
+  if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    res.writeHead(404);
+    res.end("Not found");
+    return;
+  }
+  res.writeHead(200, { "Content-Type": MIME[path.extname(filePath)] || "application/octet-stream" });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+// Minimal RFC 6455 localhost gateway WebSocket for E2E #10 verifying real GatewayRexTransport
+// + authentic Rex 1.0.1 `rex.event -> session_event -> block_event` (`{ block_id, creator_name, name, payload }`).
+const gwOpenedUrls = [];
+const gwSockets = new Set();
+function wsSendText(socket, obj) {
+  const data = Buffer.from(JSON.stringify(obj), "utf8");
+  const len = data.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x81, len]);
+  } else {
+    header = Buffer.from([0x81, 126, (len >> 8) & 0xff, len & 0xff]);
+  }
+  socket.write(Buffer.concat([header, data]));
+}
+server.on("upgrade", (req, socket) => {
+  gwOpenedUrls.push(req.url || "");
+  gwSockets.add(socket);
+  socket.on("close", () => gwSockets.delete(socket));
+  const key = req.headers["sec-websocket-key"] || "";
+  const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\r\n" +
+    "Upgrade: websocket\r\n" +
+    "Connection: Upgrade\r\n" +
+    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  wsSendText(socket, { type: "ready", server: { client_id: "client:e2e", rex_version: "1.0.1", api_revision: 31 } });
+
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let off = 2;
+      if (len === 126) {
+        if (buf.length < 4) return;
+        len = buf.readUInt16BE(2);
+        off = 4;
+      } else if (len === 127) {
+        return;
+      }
+      const need = off + (masked ? 4 : 0) + len;
+      if (buf.length < need) return;
+      const mask = masked ? buf.subarray(off, off + 4) : null;
+      const raw = Buffer.from(buf.subarray(off + (masked ? 4 : 0), need));
+      buf = buf.subarray(need);
+      if (mask) for (let i = 0; i < raw.length; i++) raw[i] ^= mask[i & 3];
+      if (opcode === 8) { socket.end(); return; }
+      if (opcode !== 1) continue;
+      let msg;
+      try { msg = JSON.parse(raw.toString("utf8")); } catch { continue; }
+      if (msg.type === "rpc") {
+        if (msg.method === "server.version") {
+          wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { rex_version: "1.0.1", api_revision: 31 } });
+        } else if (msg.method === "session.attach_all") {
+          wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { sessions: [{ session_id: "session:gw-1", label: "gw" }] } });
+        } else if (msg.method === "session.list") {
+          wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { sessions: [{ session_id: "session:gw-1", label: "gw" }] } });
+        } else if (msg.method === "session.view") {
+          wsSendText(socket, {
+            type: "rpc_result",
+            id: msg.id,
+            ok: true,
+            payload: {
+              session_id: "session:gw-1",
+              label: "gw",
+              revision: 1,
+              active_window_id: "window:gw-1",
+              windows: [
+                {
+                  window_id: "window:gw-1",
+                  label: "active-tab",
+                  focused_block_id: "block:gw-1",
+                  layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-1" }, blocks: [{ block_id: "block:gw-1", label: "shell" }] }],
+                },
+                {
+                  window_id: "window:gw-2",
+                  label: "bg-tab",
+                  focused_block_id: "block:gw-2",
+                  layers: [{ layer_id: "layer:2", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-2" }, blocks: [{ block_id: "block:gw-2", label: "agent" }] }],
+                },
+              ],
+            },
+          });
+        } else if (msg.method === "block.method" && msg.payload?.method === "program_status") {
+          const isBg = msg.payload?.block_id === "block:gw-2";
+          if (isBg) {
+            // Simulate racing live child events arriving BEFORE startup `program_status` resolves (S3-R6-P2-2 / S3-R6-P3-1 / S4-R5-P2-05)!
+            wsSendText(socket, {
+              type: "rex.event",
+              seq: 49,
+              payload: {
+                type: "session_event",
+                payload: {
+                  session_id: "session:gw-1",
+                  event: {
+                    type: "block_event",
+                    payload: {
+                      block_id: "block:gw-2",
+                      creator_name: "com.superlogical.terminal",
+                      name: "program_status_changed",
+                      payload: { id: "build", record: { state: "working", title: "Cargo", msg: "Compiling" } },
+                    },
+                  },
+                },
+              },
+            });
+            wsSendText(socket, {
+              type: "rex.event",
+              seq: 50,
+              payload: {
+                type: "session_event",
+                payload: {
+                  session_id: "session:gw-1",
+                  event: {
+                    type: "block_event",
+                    payload: {
+                      block_id: "block:gw-2",
+                      creator_name: "com.superlogical.terminal",
+                      name: "program_status_removed",
+                      payload: { ids: ["build"], reason: "explicit" },
+                    },
+                  },
+                },
+              },
+            });
+            setTimeout(() => {
+              wsSendText(socket, {
+                type: "rpc_result",
+                id: msg.id,
+                ok: true,
+                payload: {
+                  records: [
+                    { state: "blocked", kind: "permission", title: "Startup Gate", msg: "Waiting on connect", updated_at: new Date().toISOString() },
+                    { id: "build", state: "working", title: "Cargo", msg: "Stale in-flight snapshot", updated_at: new Date().toISOString() },
+                  ],
+                },
+              });
+            }, 30);
+          } else {
+            wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { records: [] } });
+          }
+        } else {
+          wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: {} });
+        }
+      }
+    }
+  });
+});
+
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const { port } = server.address();
+
+const browser = await playwright.chromium.launch({
+  headless: true,
+  args: ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+});
+
+const results = [];
+async function runStep(name, fn) {
+  const t0 = Date.now();
+  await fn();
+  results.push({ name, ms: Date.now() - t0, status: "PASS" });
+  console.log(`  [PASS] ${name} (${Date.now() - t0}ms)`);
+}
+
+async function assertZeroAxeViolations(page, label) {
+  const hasAxe = await page.evaluate(() => Boolean(window.axe));
+  if (!hasAxe) await page.addScriptTag({ url: "/__e2e__/axe.min.js" });
+  const axe = await page.evaluate(() => window.axe.run(document.body));
+  const bad = axe.violations.filter((v) => ["critical", "serious"].includes(v.impact));
+  assert.equal(
+    bad.length,
+    0,
+    `${label} axe violations: ${JSON.stringify(bad.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })))}`,
+  );
+}
+
+try {
+  const page = await browser.newPage({ viewport: { width: 1366, height: 820 } });
+  const pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") pageErrors.push(msg.text());
+  });
+
+  await page.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
+  await page.waitForSelector(".rr-tab", { timeout: 10_000 });
+  await page.waitForSelector(".rr-pane-canvas", { timeout: 10_000 });
+
+  await runStep("1. Zero literal 'null'/'undefined' & canonical Rex rev-31 tab names", async () => {
+    const bodyText = await page.evaluate(() => document.body.innerText);
+    assert.ok(!/\bnull\b/.test(bodyText), `Found literal 'null' in DOM text:\n${bodyText}`);
+    assert.ok(!/\bundefined\b/.test(bodyText), `Found literal 'undefined' in DOM text:\n${bodyText}`);
+    const tabs = await page.locator(".rr-tab .rr-tab-title").allTextContents();
+    assert.deepEqual(tabs, ["shell", "builds"]);
+  });
+
+  await runStep("2. Right-click tab menu, human 120ms dblclick rename & live PTY title immunity", async () => {
+    // Human-paced 120ms double-click on active tab opens inline rename (F-2-7)!
+    const firstTabMain = page.locator(".rr-tab .rr-tab-main").first();
+    await firstTabMain.click();
+    await page.waitForTimeout(120);
+    await firstTabMain.dblclick();
+    const input = page.locator(".rr-tab-rename-input");
+    await input.waitFor({ state: "visible" });
+    await input.fill("driver-main");
+    // Fire a live OSC 2 title update mid-rename: must NOT destroy the inline rename input!
+    await page.evaluate(() => {
+      const app = window.__rexRuneApp;
+      app._handlePtyOutput(app.focusedBlockId, new TextEncoder().encode("\x1b]2;noisy-title\x07"));
+    });
+    assert.equal(await input.inputValue(), "driver-main");
+    await input.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rr-tab .rr-tab-title")?.textContent === "driver-main");
+  });
+
+  await runStep("3. Tab reorder, post-click terminal typing (F-2-22), WebGL2 retention across tab switch (R2-P1-1), close & Undo", async () => {
+    const firstTab = page.locator(".rr-tab").first();
+    await firstTab.click({ button: "right" });
+    await page.click('[data-ctx-action="tab.move_right"]');
+    await page.waitForFunction(() => {
+      const titles = [...document.querySelectorAll(".rr-tab .rr-tab-title")].map((n) => n.textContent);
+      return titles[0] === "builds" && titles[1] === "driver-main";
+    });
+
+    // Switch Tab 2 -> Tab 1 -> Tab 2 and verify WebGL2 context stays live (NOT downgraded to Canvas2D -> R2-P1-1!)
+    await page.locator(".rr-tab .rr-tab-main").nth(0).click();
+    await page.locator(".rr-tab .rr-tab-main").nth(1).click();
+    const webglAlive = await page.evaluate(() => {
+      const p = [...window.__rexRuneApp.panes.values()].find((x) => x.mounted);
+      return Boolean(p?.renderer?.gl && !p.renderer.gl.isContextLost());
+    });
+    assert.equal(webglAlive, true, "Tab revisit MUST retain an active non-lost WebGL2 context!");
+
+    // Click New Tab, then type Enter -> MUST go to PTY and NOT spawn a 4th duplicate tab (F-2-22 P0!)
+    await page.click('[data-rr-ctl="new-tab"]');
+    await page.waitForFunction(() => document.querySelectorAll(".rr-tab").length === 3);
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator(".rr-tab").count(), 3, "Pressing Enter after clicking New Tab must NOT spawn another tab!");
+
+    // Close Other Tabs MUST show confirmation dialog with Keep running focused
+    await page.locator(".rr-tab").first().click({ button: "right" });
+    await page.click('[data-ctx-action="tab.close_others"]');
+    await page.waitForSelector(".rr-modal-title");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Keep running");
+    await page.keyboard.press("Escape");
+
+    // Close 3rd tab -> verify confirmation & Undo Close
+    await page.locator(".rr-tab .rr-tab-close").nth(2).click();
+    await page.waitForSelector(".rr-modal-title");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Keep running");
+    await page.click(".rr-modal .rr-btn.danger");
+    await page.waitForFunction(() => document.querySelectorAll(".rr-tab").length === 2);
+
+    await page.click('[data-rr-ctl="undo-close"]');
+    await page.waitForFunction(() => document.querySelectorAll(".rr-tab").length === 3);
+  });
+
+  await runStep("4. Split panes, pane header buttons & dblclick rename (unfocused click bug fix), drag divider", async () => {
+    await page.click('[data-rr-ctl="split-right"]');
+    await page.waitForFunction(() => document.querySelectorAll(".rr-pane").length === 2);
+
+    // Click Split Down directly on the UNFOCUSED first pane's header (tests F-2-1!)
+    const firstPane = page.locator(".rr-pane").first();
+    await firstPane.locator('button[aria-label="Split down"]').click();
+    await page.waitForFunction(() => document.querySelectorAll(".rr-pane").length === 3);
+
+    // Double-click pane title to rename (tests F-2-1!)
+    await firstPane.locator(".rr-pane-title").dblclick();
+    await page.waitForSelector('.rr-modal-title:has-text("Rename Pane")');
+    await page.fill(".rr-modal .rr-input", "primary-shell");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rr-pane-title")?.textContent === "primary-shell");
+
+    // Drag split divider and verify ratio persists cleanly
+    const divider = page.locator(".rr-divider.axis-horizontal").first();
+    const box = await divider.boundingBox();
+    assert.ok(box && box.width > 0);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 80, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const newGrow = await page.evaluate(() => parseFloat(document.querySelector(".rr-split-child")?.style.flexGrow || "0.5"));
+    assert.ok(newGrow > 0.52, `Expected dragged flexGrow > 0.52, got ${newGrow}`);
+
+    // Ports (joining top-level processes[] by pid), Resume (with Untrusted badge), and Directory picker (dir vs file)
+    await firstPane.click({ button: "right" });
+    await page.click('[data-ctx-action="pane.ports"]');
+    await page.waitForSelector(".rr-table");
+    const portsText = await page.locator(".rr-table").innerText();
+    assert.ok(portsText.includes("3000") && portsText.includes("vite (4120)"), `Expected joined process 'vite (4120)', got: ${portsText}`);
+    await page.keyboard.press("Escape");
+
+    await firstPane.click({ button: "right" });
+    await page.click('[data-ctx-action="pane.resume"]');
+    await page.waitForSelector(".rr-badge.untrusted");
+    assert.ok((await page.locator(".rr-modal-body").innerText()).includes("nvim"));
+    await page.keyboard.press("Escape");
+
+    await firstPane.click({ button: "right" });
+    await page.click('[data-ctx-action="pane.insert_path"]');
+    await page.waitForSelector(".rr-dir-list .rr-list-row");
+    const dirText = await page.locator(".rr-dir-list").innerText();
+    assert.ok(dirText.includes("crates/") && dirText.includes("README.md"));
+    await page.keyboard.press("Escape");
+  });
+
+  await runStep("5. Floating panes: create, drag/resize deltas, minimize focus reconciliation (P1-07), restore & dock", async () => {
+    const firstPane = page.locator(".rr-pane").first();
+    await firstPane.click({ button: "right" });
+    await page.click('[data-ctx-action="pane.new_float"]');
+    const floatPane = page.locator(".rr-pane.floating");
+    await floatPane.waitFor({ state: "visible" });
+    const floatBlockId = await floatPane.getAttribute("data-block-id");
+
+    // Drag header and verify coordinate delta
+    const hdrBox = await floatPane.locator(".rr-pane-header").boundingBox();
+    const beforeBox = await floatPane.boundingBox();
+    await page.mouse.move(hdrBox.x + 20, hdrBox.y + hdrBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(hdrBox.x + 80, hdrBox.y + hdrBox.height / 2 + 40, { steps: 4 });
+    await page.mouse.up();
+    const afterDrag = await floatPane.boundingBox();
+    assert.ok(afterDrag.x > beforeBox.x + 20 && afterDrag.y > beforeBox.y + 15, "Floating pane header drag must move pane!");
+
+    // SE corner resize and verify size delta
+    const rBox = await floatPane.locator(".rr-float-resize").boundingBox();
+    await page.mouse.move(rBox.x + rBox.width / 2, rBox.y + rBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rBox.x + 60, rBox.y + 40, { steps: 4 });
+    await page.mouse.up();
+    const afterResize = await floatPane.boundingBox();
+    assert.ok(afterResize.width > afterDrag.width + 20 && afterResize.height > afterDrag.height + 15, "Floating SE resize must grow pane!");
+
+    // Minimize floating pane -> focus MUST move off hidden block AND delayed clipboard paste MUST NOT hit hidden block (R3-P1-04)!
+    const pasteTargetBlocked = await page.evaluate(async (bid) => {
+      const app = window.__rexRuneApp;
+      const dispatched = [];
+      const origRpc = app.transport.rpc.bind(app.transport);
+      app.transport.rpc = (m, p) => {
+        if (m === "block.event" && p?.event?.type === "paste") dispatched.push(p.block_id);
+        return origRpc(m, p);
+      };
+      let releaseClip;
+      const origClip = navigator.clipboard;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: () => new Promise((r) => { releaseClip = r; }) },
+      });
+      const p = app._pasteFromClipboard(bid);
+      // Minimize BEFORE clipboard resolves!
+      app._minimizeFloatPane(bid);
+      releaseClip("should-never-paste");
+      await p;
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClip });
+      app.transport.rpc = origRpc;
+      return { dispatched, focusedAfterMin: app.focusedBlockId };
+    }, floatBlockId);
+    assert.deepEqual(pasteTargetBlocked.dispatched, [], "Delayed clipboard paste MUST NOT reach minimized floating pane!");
+    assert.notEqual(pasteTargetBlocked.focusedAfterMin, floatBlockId, "Minimized floating pane must NOT remain focused!");
+    const chip = page.locator(".rr-float-chip").first();
+    await chip.waitFor({ state: "visible" });
+
+    // Restore floating pane
+    await chip.click();
+    await floatPane.waitFor({ state: "visible" });
+
+    // Dock back into tiled layout and verify inline left/top cleared
+    await floatPane.locator('button[aria-label="Dock pane"]').click();
+    await page.waitForFunction(() => document.querySelectorAll(".rr-pane.floating").length === 0);
+  });
+
+  await runStep("6. Command Palette (Tab/Escape trap + axe), Theme switch & Session Switcher", async () => {
+    await page.click('[data-rr-ctl="palette-btn"]');
+    await page.waitForSelector(".rr-palette-dialog");
+    await assertZeroAxeViolations(page, "Command Palette");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".rr-palette-backdrop")?.hidden === true);
+
+    await page.click('[data-rr-ctl="palette-btn"]');
+    await page.fill(".rr-palette-input", "Catppuccin Mocha");
+    await page.keyboard.press("Enter");
+    const bgVar = await page.evaluate(() => getComputedStyle(document.querySelector(".rr-root")).getPropertyValue("--rr-bg").trim());
+    assert.equal(bgVar.toUpperCase(), "#1E1E2E");
+
+    await page.keyboard.press("Control+k");
+    await page.waitForSelector(".rr-palette-dialog");
+    await page.fill(".rr-palette-input", "metrics");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rr-tab.active .rr-tab-title")?.textContent === "metrics");
+  });
+
+  await runStep("7. Copy Mode `/` search handoff, zero PTY leak, Ctrl+Shift+C safety & button Enter safety", async () => {
+    // Verify pressing Enter on focused toolbar button does NOT leak \r to PTY
+    const sentBefore = await page.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const sent = [];
+      const orig = app.transport.sendInput.bind(app.transport);
+      app.transport.sendInput = (bid, data) => { sent.push(data); return orig(bid, data); };
+      window.__sentInputs = sent;
+      return sent.length;
+    });
+    await page.locator('[data-rr-ctl="sidebar-toggle"]').focus();
+    await page.keyboard.press("Enter"); // toggles sidebar off
+    await page.keyboard.press("Enter"); // toggles sidebar back on
+    assert.equal(await page.evaluate(() => window.__sentInputs.length), sentBefore, "Button Enter must never leak to PTY!");
+
+    // Focus terminal and verify Ctrl+Shift+C with empty selection NEVER sends ^C (\x03)
+    await page.locator(".rr-pane-canvas").first().click();
+    await page.keyboard.press("Control+Shift+C");
+    assert.equal(await page.evaluate(() => window.__sentInputs.includes("\x03")), false, "Ctrl+Shift+C must never send ^C!");
+
+    // Feed 3 distinct matches, enter Copy Mode, go to top (gg), press `/` -> `needle` -> Enter: MUST land on Match 0 (F-2-3!)
+    await page.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const p = app.panes.get(app.focusedBlockId);
+      app.wasm.reset(p.handle);
+      app.wasm.feed(p.handle, "alpha needle1\r\nbeta needle2\r\ngamma needle3\r\n");
+      p.dirty = true;
+    });
+    await page.keyboard.press("Control+Shift+X");
+    await page.waitForSelector(".rr-copy-chip:not([hidden])");
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    await page.keyboard.press("/");
+    const findInput = page.locator(".rr-find-bar:not([hidden]) .rr-find-input");
+    await findInput.waitFor({ state: "visible" });
+    await findInput.fill("needle");
+    await findInput.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rr-find-bar:not([hidden])") === null);
+    assert.ok(await page.locator(".rr-copy-chip:not([hidden])").isVisible());
+    const matchInfo = await page.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const p = app.panes.get(app.focusedBlockId);
+      return { cur: app.wasm.searchCurrent(p.handle), cm: app.wasm.cursorAndModes(p.handle) };
+    });
+    assert.equal(matchInfo.cur, 0, "Copy Mode `/` -> Enter MUST land on Match 0, not skip to Match 1!");
+    assert.equal(matchInfo.cm.y, 0);
+    // Press 'v' -> VISUAL mode, 'y' -> yank, exits copy mode cleanly with ZERO PTY input sent!
+    await page.keyboard.press("v");
+    assert.ok((await page.locator(".rr-copy-chip:not([hidden])").innerText()).includes("VISUAL"));
+    await page.keyboard.press("y");
+    await page.waitForFunction(() => document.querySelectorAll(".rr-copy-chip:not([hidden])").length === 0);
+    assert.equal(await page.evaluate(() => window.__sentInputs.length), sentBefore, "Copy mode keys must never leak to PTY!");
+  });
+
+  await runStep("8. Activity Center dual counts, muted tab silence & persistent sidebar filter focus", async () => {
+    // Inject waiting on off-screen block 1 and error on off-screen block 2
+    await page.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const enc = new TextEncoder();
+      app._handlePtyOutput("block:workstation-1", enc.encode('\x1b]7501;{"state":"waiting","detail":"Approval required"}\x07'));
+      app._handlePtyOutput("block:workstation-2", enc.encode('\x1b]7501;{"state":"error","detail":"Build failed"}\x07'));
+    });
+    await page.waitForSelector('[data-rr-ctl="activity-chip"]');
+    assert.equal(await page.locator('[data-rr-ctl="activity-chip"]').textContent(), "1 needs you · 1 error");
+
+    // Mute window:workstation-2 -> excluded from attention chip!
+    await page.evaluate(() => window.__rexRuneApp.activity.toggleMute("window:workstation-2"));
+    await page.waitForFunction(() => document.querySelector('[data-rr-ctl="activity-chip"]')?.textContent === "1 needs you");
+
+    // Verify sidebar filter keeps focus while typing and during chrome refresh
+    const filter = page.locator(".rr-side-filter");
+    await filter.focus();
+    await filter.type("metrics");
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("rr-side-filter")), true);
+    await filter.fill("");
+  });
+
+  await runStep("9. Settings Modal live persistence, WebGL2->Canvas2D live switch & axe-core inside Settings", async () => {
+    await page.click('[data-rr-ctl="settings-btn"]');
+    await page.waitForSelector(".rr-settings-layout");
+    await assertZeroAxeViolations(page, "Settings Interface Tab");
+
+    // Switch to Terminal tab and switch WebGL2 -> Canvas2D live (tests fresh canvas swap P0-3!)
+    await page.locator('.rr-settings-tab:has-text("Terminal")').click();
+    await assertZeroAxeViolations(page, "Settings Terminal Tab");
+    await page.selectOption('select[aria-label="Rendering engine"]', "canvas2d");
+    const isCanvas2d = await page.evaluate(() => {
+      const p = [...window.__rexRuneApp.panes.values()].find((x) => x.mounted);
+      return Boolean(p?.renderer?.ctx);
+    });
+    assert.equal(isCanvas2d, true, "Canvas2D context must initialize cleanly on live renderer switch!");
+
+    // Switch back to WebGL2 -> verify WebGL2 re-attaches cleanly!
+    await page.selectOption('select[aria-label="Rendering engine"]', "webgl2");
+    const isWebgl2 = await page.evaluate(() => {
+      const p = [...window.__rexRuneApp.panes.values()].find((x) => x.mounted);
+      return Boolean(p?.renderer?.gl);
+    });
+    assert.equal(isWebgl2, true, "WebGL2 context must re-initialize cleanly after Canvas2D switch!");
+
+    // Check remaining tabs + axe
+    for (const tabName of ["Shortcuts", "Notifications", "About", "Interface"]) {
+      await page.locator(`.rr-settings-tab:has-text("${tabName}")`).click();
+      await assertZeroAxeViolations(page, `Settings ${tabName} Tab`);
+    }
+
+    // Verify toggle state persists across tab switch (tests F-2-2 fresh getSettings!)
+    const showTabNums = page.locator('input[aria-label="Show tab numbers"]');
+    await showTabNums.uncheck();
+    await page.locator('.rr-settings-tab:has-text("About")').click();
+    await page.locator('.rr-settings-tab:has-text("Interface")').click();
+    assert.equal(await page.locator('input[aria-label="Show tab numbers"]').isChecked(), false);
+
+    await page.keyboard.press("Escape");
+  });
+
+  await runStep("10. Mobile 375x812 responsive layout, zero console errors & root axe-core audit", async () => {
+    await assertZeroAxeViolations(page, "Main Workspace (Desktop)");
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.waitForTimeout(150);
+    const tabStripWidth = await page.evaluate(() => document.querySelector(".rr-tabs")?.getBoundingClientRect().width || 0);
+    assert.ok(tabStripWidth >= 140, `Expected mobile tab strip >= 140px, got ${tabStripWidth}px`);
+
+    // Tap sidebar backdrop to dismiss mobile sidebar drawer
+    const backdrop = page.locator(".rr-sidebar-backdrop");
+    if (await backdrop.isVisible()) {
+      await backdrop.click({ position: { x: 320, y: 200 } });
+      await page.waitForFunction(() => document.querySelector(".rr-sidebar")?.hidden === true);
+    }
+
+    assert.deepEqual(pageErrors, [], `Console/page errors occurred: ${pageErrors.join("; ")}`);
+
+    // Verify S3-1 & S3-R3-P1-2: standalone query-param bypasses are blocked AND valid same-origin ?ws= & ?targets= work without double-prefixing!
+    const mobilePage = await browser.newPage({ viewport: { width: 375, height: 812 } });
+    const mobileErrors = [];
+    mobilePage.on("pageerror", (err) => mobileErrors.push(`pageerror: ${err.message}`));
+    mobilePage.on("console", (msg) => {
+      if (msg.type() === "error") mobileErrors.push(`console.error: ${msg.text()}`);
+    });
+    const foreignReqs = [];
+    mobilePage.on("request", (req) => {
+      if (!req.url().startsWith(`http://127.0.0.1:${port}`)) foreignReqs.push(req.url());
+    });
+    await mobilePage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock&wasm=/.//evil.example/evil.wasm`, { waitUntil: "networkidle" });
+    await mobilePage.waitForSelector(".rr-tab", { timeout: 10_000 });
+    assert.deepEqual(foreignReqs, [], `Foreign WASM bypass occurred: ${foreignReqs.join(", ")}`);
+    assert.deepEqual(mobileErrors, [], `Standalone strict-CSP errors occurred: ${mobileErrors.join("; ")}`);
+    // Verify F-2-15: fresh 375px mobile visit defaults sidebar closed!
+    assert.equal(await mobilePage.evaluate(() => document.querySelector(".rr-sidebar")?.hidden), true);
+
+    // Verify real GatewayRexTransport WebSocket connection, 0 console/page errors, AND authentic Rex 1.0.1
+    // off-screen `block_event` (`{ block_id, creator_name, name, payload: { id, record } }`) -> visible Activity Chip!
+    const gwPage = await browser.newPage({ viewport: { width: 1024, height: 700 } });
+    const gwErrors = [];
+    gwPage.on("pageerror", (err) => gwErrors.push(`pageerror: ${err.message}`));
+    gwPage.on("console", (msg) => {
+      if (msg.type() === "error") gwErrors.push(`console.error: ${msg.text()}`);
+    });
+    await gwPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=gateway&targets=/custom/targets&ws=/custom/ws`, { waitUntil: "domcontentloaded" });
+    await gwPage.waitForSelector('.rr-tab.active .rr-tab-title:has-text("active-tab")', { timeout: 10_000 });
+    assert.ok(gwOpenedUrls.includes("/custom/ws?target=drv-1"), `Expected WS upgrade at /custom/ws?target=drv-1, saw: ${JSON.stringify(gwOpenedUrls)}`);
+
+    // 1. Startup `program_status` sync with racing live child `build` events MUST preserve pre-existing blocked root `""` ("1 needs you")
+    // AND keep the live-removed stale `build` record absent (S3-R6-P2-2 / S3-R6-P3-1 / S4-R5-P2-05)!
+    await gwPage.waitForFunction(() => document.querySelector('[data-rr-ctl="activity-chip"]')?.textContent === "1 needs you", { timeout: 5_000 });
+    const syncedKeys = await gwPage.evaluate(() => [...(window.__rexRuneApp?.activity?.getBlock("block:gw-2")?.records?.keys() || [])]);
+    assert.deepEqual(syncedKeys, [""], `Expected only root "" surviving causal startup merge, got ${JSON.stringify(syncedKeys)}`);
+
+    // 2. OSC 7501 support query (`?`) & unknown state on the blocked pane MUST NOT overwrite `"waiting"` / `"1 needs you"` (S3-R6-P2-1 / S3-R7-P2-2 / S3-R7-P3-1)!
+    const afterQuery = await gwPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const te = new TextEncoder();
+      app._handlePtyOutput("block:gw-2", te.encode("\x1b]7501;?\x07\x1b]7501;state=unknown_future\x07"));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return {
+        state: app.activity.getBlock("block:gw-2")?.state,
+        chip: document.querySelector('[data-rr-ctl="activity-chip"]')?.textContent || null,
+      };
+    });
+    assert.equal(afterQuery.state, "waiting", "OSC 7501 ? query or unknown state must never overwrite active waiting state!");
+    assert.equal(afterQuery.chip, "1 needs you");
+
+    // 3. Remove root record `ids: [""]` -> Activity chip clears cleanly!
+    for (const sock of gwSockets) {
+      wsSendText(sock, {
+        type: "rex.event",
+        seq: 52,
+        payload: {
+          type: "session_event",
+          payload: {
+            session_id: "session:gw-1",
+            event: {
+              type: "block_event",
+              payload: {
+                block_id: "block:gw-2",
+                creator_name: "com.superlogical.terminal",
+                name: "program_status_removed",
+                payload: { ids: [""], reason: "explicit" },
+              },
+            },
+          },
+        },
+      });
+    }
+    await gwPage.waitForFunction(() => document.querySelector('[data-rr-ctl="activity-chip"]') === null, { timeout: 5_000 });
+
+    // 4. Real Rex 1.0.1 string `progress_report` (`state: "set"`, `progress: 42` -> `"remove"`) (S3-R5-P1-1)!
+    for (const sock of gwSockets) {
+      wsSendText(sock, {
+        type: "rex.event",
+        seq: 53,
+        payload: {
+          type: "session_event",
+          payload: {
+            session_id: "session:gw-1",
+            event: {
+              type: "block_event",
+              payload: {
+                block_id: "block:gw-2",
+                creator_name: "com.superlogical.terminal",
+                name: "progress_report",
+                payload: { state: "set", progress: 42 },
+              },
+            },
+          },
+        },
+      });
+    }
+    await gwPage.waitForFunction(() => {
+      const b = window.__rexRuneApp?.activity?.getBlock("block:gw-2");
+      return b && b.progressState === 1 && b.progressPct === 42;
+    }, { timeout: 5_000 });
+    for (const sock of gwSockets) {
+      wsSendText(sock, {
+        type: "rex.event",
+        seq: 54,
+        payload: {
+          type: "session_event",
+          payload: {
+            session_id: "session:gw-1",
+            event: {
+              type: "block_event",
+              payload: {
+                block_id: "block:gw-2",
+                creator_name: "com.superlogical.terminal",
+                name: "progress_report",
+                payload: { state: "remove", progress: 0 },
+              },
+            },
+          },
+        },
+      });
+    }
+    await gwPage.waitForFunction(() => window.__rexRuneApp?.activity?.getBlock("block:gw-2")?.progressState === 0, { timeout: 5_000 });
+
+    // 5. Deterministic workspace concurrency regressions (S4-R5-P1-02, S4-R6-P1-01, S4-R5-P1-03, S3-R6-P3-1):
+    //    (a) `_moveSession` stale `session.list` cannot resurrect destroyed session;
+    //    (b) superseded `_bootstrapSessions` still completes initialization with latest membership;
+    //    (c) delayed prior-gen `_refreshSessionView` never decrements current gen's `inflightViewSessions`;
+    //    (d) `connectTarget()` clears stale activity/progress.
+    const concurrencyCheck = await gwPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const origRpc = app.transport.rpc.bind(app.transport);
+      const origConnect = app.transport.connect.bind(app.transport);
+      try {
+        // (a) _moveSession stale list reply must be rejected when a newer destroy/list already landed
+        app.sessions = [{ session_id: "session:a", label: "a" }, { session_id: "session:b", label: "b" }];
+        app.lastAcceptedListSeq = 0;
+        app.sessionListSeq = 0;
+        let resolveStaleMoveList;
+        let listCalls = 0;
+        app.transport.rpc = (m, p) => {
+          if (m === "session.move") return Promise.resolve({});
+          if (m === "session.list") {
+            listCalls++;
+            if (listCalls === 1) return new Promise((r) => { resolveStaleMoveList = r; });
+            return Promise.resolve({ sessions: [{ session_id: "session:a", label: "a" }] });
+          }
+          return Promise.resolve({});
+        };
+        const moveP = app._moveSession("session:a", 1);
+        await new Promise((r) => setTimeout(r, 0));
+        // Simulate session:b destroyed and newer list (seq 2) completing before move's list (seq 1)
+        app._handleRexEvent("session_destroyed", { session_id: "session:b" });
+        await new Promise((r) => setTimeout(r, 10));
+        resolveStaleMoveList({ sessions: [{ session_id: "session:b", label: "b" }, { session_id: "session:a", label: "a" }] });
+        await moveP;
+        const moveSessionIds = app.sessions.map((s) => s.session_id);
+
+        // (b) Superseded _bootstrapSessions must NOT abort with activeSessionId === null!
+        app.connGen++;
+        const bootGen = app.connGen;
+        app.sessions = [];
+        app.views.clear();
+        app.destroyedSessions.clear();
+        app.sessionDestroyedAt.clear();
+        app.activeSessionId = null;
+        app.activeWindowId = null;
+        app.lastAcceptedListSeq = 0;
+        app.sessionListSeq = 0;
+        let resolveBootList;
+        let bootListCount = 0;
+        app.transport.rpc = (m, p) => {
+          if (m === "server.version") return Promise.resolve({ rex_version: "1.0.1", api_revision: 31 });
+          if (m === "session.attach_all") return Promise.resolve({ sessions: [{ session_id: "session:boot-1", label: "boot" }] });
+          if (m === "session.list") {
+            bootListCount++;
+            if (bootListCount === 1) return new Promise((r) => { resolveBootList = r; });
+            return Promise.resolve({ sessions: [{ session_id: "session:boot-1", label: "boot-renamed" }] });
+          }
+          if (m === "session.view") {
+            return Promise.resolve({
+              session_id: "session:boot-1",
+              label: "boot-renamed",
+              revision: 1,
+              active_window_id: "window:boot-1",
+              windows: [{ window_id: "window:boot-1", label: "shell", focused_block_id: "block:boot-1", layers: [{ kind: "tiled", layout: { block_id: "block:boot-1" }, blocks: [{ block_id: "block:boot-1", label: "shell" }] }] }],
+            });
+          }
+          return Promise.resolve({ records: [] });
+        };
+        const bootP = app._bootstrapSessions(bootGen);
+        await new Promise((r) => setTimeout(r, 0));
+        // Event supersedes bootstrap's list seq before bootstrap's own list resolves!
+        app._handleRexEvent("session_label_changed", { session_id: "session:boot-1" });
+        await new Promise((r) => setTimeout(r, 10));
+        resolveBootList({ sessions: [{ session_id: "session:boot-1", label: "boot" }] });
+        await bootP;
+        const bootActiveSid = app.activeSessionId;
+        const bootActiveWid = app.activeWindowId;
+
+        // (c) Delayed prior-generation _refreshSessionView MUST NOT decrement current generation's inflightViewSessions!
+        let resolveOldView;
+        app.transport.rpc = () => new Promise((r) => { resolveOldView = r; });
+        const oldGen = app.connGen;
+        const oldViewP = app._refreshSessionView("session:boot-1", oldGen);
+        app.connGen++;
+        app.inflightViewSessions.clear();
+        app.inflightViewSessions.set("session:boot-1", 1);
+        resolveOldView({ session_id: "session:boot-1", revision: 99, windows: [] });
+        await oldViewP;
+        const inflightAfterOld = app.inflightViewSessions.get("session:boot-1");
+
+        // (d) Reverse-order startup: bootstrap initial list returns empty FIRST, then session_created newer list returns session:rev-1 (S4-R7-P1-02)!
+        app.connGen++;
+        const revGen = app.connGen;
+        app.sessions = [];
+        app.views.clear();
+        app.destroyedSessions.clear();
+        app.sessionDestroyedAt.clear();
+        app.activeSessionId = null;
+        app.activeWindowId = null;
+        app.lastAcceptedListSeq = 0;
+        app.sessionListSeq = 0;
+        let revListCount = 0;
+        let resolveNewerList;
+        let revSubCount = 0;
+        let revStatusCount = 0;
+        const origSub = app.transport.subscribe.bind(app.transport);
+        app.transport.subscribe = (s, b, g) => {
+          if (s === "session:rev-1") revSubCount++;
+          return origSub(s, b, g);
+        };
+        app.transport.rpc = (m, p) => {
+          if (m === "server.version") return Promise.resolve({ rex_version: "1.0.1", api_revision: 31 });
+          if (m === "session.attach_all") return Promise.resolve({ sessions: [] });
+          if (m === "session.list") {
+            revListCount++;
+            if (revListCount === 1) return Promise.resolve({ sessions: [] });
+            return new Promise((r) => { resolveNewerList = r; });
+          }
+          if (m === "session.view") {
+            return Promise.resolve({
+              session_id: "session:rev-1",
+              label: "rev",
+              revision: 1,
+              active_window_id: "window:rev-1",
+              windows: [{ window_id: "window:rev-1", label: "shell", focused_block_id: "block:rev-1", layers: [{ kind: "tiled", layout: { block_id: "block:rev-1" }, blocks: [{ block_id: "block:rev-1", label: "shell" }] }] }],
+            });
+          }
+          if (m === "block.method" && p?.method === "program_status") {
+            if (p.block_id === "block:rev-1") revStatusCount++;
+            return Promise.resolve({ records: [] });
+          }
+          return Promise.resolve({});
+        };
+        const revBootP = app._bootstrapSessions(revGen);
+        await new Promise((r) => setTimeout(r, 0));
+        app._handleRexEvent("session_created", { session_id: "session:rev-1" });
+        await revBootP;
+        resolveNewerList({ sessions: [{ session_id: "session:rev-1", label: "rev" }] });
+        await new Promise((r) => setTimeout(r, 20));
+        app.transport.subscribe = origSub;
+        const revState = {
+          activeSid: app.activeSessionId,
+          activeWid: app.activeWindowId,
+          revSubCount,
+          revStatusCount,
+        };
+
+        // (e) Out-of-order create/destroy membership replies MUST still fetch surviving session view, activate window, subscribe, and sync status (S4-R8-P1-01)!
+        app.connGen++;
+        const cdGen = app.connGen;
+        app.sessions = [{ session_id: "session:old", label: "old" }];
+        app.views.clear();
+        app.views.set("session:old", {
+          session_id: "session:old",
+          label: "old",
+          revision: 1,
+          active_window_id: "window:old",
+          windows: [{ window_id: "window:old", label: "old", focused_block_id: "block:old", layers: [{ kind: "tiled", layout: { block_id: "block:old" }, blocks: [{ block_id: "block:old", label: "old" }] }] }],
+        });
+        app.activeSessionId = "session:old";
+        app.activeWindowId = "window:old";
+        app.destroyedSessions.clear();
+        app.sessionDestroyedAt.clear();
+        app.lastAcceptedListSeq = 0;
+        app.sessionListSeq = 0;
+        let resolveCreateList;
+        let resolveDestroyList;
+        let cdListIdx = 0;
+        let cdSurvStatus = 0;
+        app.transport.rpc = (m, p) => {
+          if (m === "session.list") {
+            cdListIdx++;
+            if (cdListIdx === 1) return new Promise((r) => { resolveCreateList = r; });
+            return new Promise((r) => { resolveDestroyList = r; });
+          }
+          if (m === "session.view" && p?.session_id === "session:surv") {
+            return Promise.resolve({
+              session_id: "session:surv",
+              label: "surv",
+              revision: 1,
+              active_window_id: "window:surv",
+              windows: [{ window_id: "window:surv", label: "surv", focused_block_id: "block:surv", layers: [{ kind: "tiled", layout: { block_id: "block:surv" }, blocks: [{ block_id: "block:surv", label: "surv" }] }] }],
+            });
+          }
+          if (m === "block.method" && p?.method === "program_status" && p?.block_id === "block:surv") {
+            cdSurvStatus++;
+            return Promise.resolve({ records: [] });
+          }
+          return Promise.resolve({});
+        };
+        app._handleRexEvent("session_created", { session_id: "session:surv" });
+        app._handleRexEvent("session_destroyed", { session_id: "session:old" });
+        // Destroy's newer list arrives FIRST, create's older list arrives SECOND!
+        resolveDestroyList({ sessions: [{ session_id: "session:surv", label: "surv" }] });
+        await new Promise((r) => setTimeout(r, 20));
+        resolveCreateList({ sessions: [{ session_id: "session:old", label: "old" }, { session_id: "session:surv", label: "surv" }] });
+        await new Promise((r) => setTimeout(r, 20));
+        const cdState = {
+          activeSid: app.activeSessionId,
+          activeWid: app.activeWindowId,
+          hasView: app.views.has("session:surv"),
+          cdSurvStatus,
+        };
+
+        // (f) Coalesced overlapping status syncs (S4-R8-P2-01 / S3-R8-P3-1), subtree clear during pending sync (S4-R8-P2-02),
+        //     65-ID overflow resync keeping untouched blocked root + cap <= 64 (S4-R8-P2-03 / S3-R8-P3-2), & orphan prune cleanup!
+        let syncRpcCount = 0;
+        let resolveSync1;
+        app.transport.rpc = (m, p) => {
+          if (m === "block.method" && p?.method === "program_status") {
+            syncRpcCount++;
+            if (syncRpcCount === 1) return new Promise((r) => { resolveSync1 = r; });
+            return Promise.resolve({ records: [{ id: "", state: "blocked", title: "Root", msg: "Recovered" }] });
+          }
+          return Promise.resolve({});
+        };
+        // Launch TWO overlapping syncs for block:surv -> must coalesce to 1 RPC!
+        app.syncedStatusBlocks.delete("block:surv");
+        const sp1 = app._syncProgramStatusesForSessions(["session:surv"], cdGen);
+        const sp2 = app._syncProgramStatusesForSessions(["session:surv"], cdGen);
+        // Fire live subtree clear (`id=build:state=clear`) + 65 distinct child updates/removals while sync #1 is pending:
+        const spPane = app._createPaneRecord("block:surv");
+        app.panes.set("block:surv", spPane);
+        app._handlePtyOutput("block:surv", new TextEncoder().encode("\x1b]7501;id=build:state=clear\x07"));
+        for (let i = 0; i < 65; i++) {
+          app._handleRexEvent("program_status_changed", { block_id: "block:surv", id: `c/${i}`, record: { state: "working", title: "W", msg: "" } });
+          app._handleRexEvent("program_status_removed", { block_id: "block:surv", ids: [`c/${i}`] });
+        }
+        const trackCap = app.pendingProgramStatusSync.get("block:surv")?.ids?.size ?? -1;
+        resolveSync1({
+          records: [
+            { id: "", state: "blocked", title: "Root", msg: "Untouched" },
+            { id: "build/test", state: "error", title: "Stale", msg: "" },
+          ],
+        });
+        await Promise.all([sp1, sp2]);
+        const stateAfterOverflowResync = app.activity.getBlock("block:surv")?.state;
+        const keysAfterOverflowResync = [...(app.activity.getBlock("block:surv")?.records?.keys() || [])];
+
+        // Verify `_pruneOrphanPanes` cleans pendingProgramStatusSync for removed blocks (S3-R8-P3-2)!
+        app.pendingProgramStatusSync.set("block:ghost", { token: 999, ids: new Set(["x"]), clearPrefixes: new Set(), clearAll: false, overflow: false });
+        app._pruneOrphanPanes();
+        const ghostPruned = !app.pendingProgramStatusSync.has("block:ghost");
+
+        // (f2) Preloaded survivor view before inverted destroy/create list MUST still sync status (S4-R9-P2-01),
+        //      AND a second consecutive >64 overflow retry MUST discard the incomplete snapshot without overwriting live blocked/removed root or marking synced (S4-R9-P2-02)!
+        app.syncedStatusBlocks.delete("block:surv");
+        let preloadedStatusCount = 0;
+        app.transport.rpc = (m, p) => {
+          if (m === "block.method" && p?.method === "program_status" && p?.block_id === "block:surv") {
+            preloadedStatusCount++;
+            return Promise.resolve({ records: [{ id: "", state: "blocked", title: "Pre", msg: "Waiting" }] });
+          }
+          return Promise.resolve({});
+        };
+        const preReqSeq = ++app.sessionListSeq;
+        await app._applyAcceptedSessionList({ sessions: [{ session_id: "session:surv", label: "surv" }] }, preReqSeq, cdGen);
+        await new Promise((r) => setTimeout(r, 10));
+        const preloadedState = app.activity.getBlock("block:surv")?.state;
+
+        // Second overflow retry test (both live blocked root AND live removed root!):
+        async function testDoubleOverflow(liveMode) {
+          app.syncedStatusBlocks.delete("block:surv");
+          app.activity.clearAll();
+          if (liveMode === "removed") {
+            app.activity.recordOsc7501("block:surv", { id: "", state: "waiting", label: "Old", detail: "" });
+          }
+          let calls = 0;
+          const resolvers = [];
+          app.transport.rpc = (m, p) => {
+            if (m === "block.method" && p?.method === "program_status") {
+              calls++;
+              return new Promise((r) => resolvers.push(r));
+            }
+            return Promise.resolve({});
+          };
+          const pSync = app._syncBlockProgramStatus("session:surv", "block:surv", cdGen, 0);
+          // Overflow attempt 0 (65 distinct children):
+          for (let i = 0; i < 65; i++) {
+            app._handleRexEvent("program_status_changed", { block_id: "block:surv", id: `a0/${i}`, record: { state: "working", title: "", msg: "" } });
+            app._handleRexEvent("program_status_removed", { block_id: "block:surv", ids: [`a0/${i}`] });
+          }
+          resolvers[0]({ records: [] });
+          await new Promise((r) => setTimeout(r, 10));
+          // Overflow attempt 1 (65 distinct children + live root transition AFTER overflow!):
+          for (let i = 0; i < 65; i++) {
+            app._handleRexEvent("program_status_changed", { block_id: "block:surv", id: `a1/${i}`, record: { state: "working", title: "", msg: "" } });
+            app._handleRexEvent("program_status_removed", { block_id: "block:surv", ids: [`a1/${i}`] });
+          }
+          if (liveMode === "blocked") {
+            app._handleRexEvent("program_status_changed", { block_id: "block:surv", id: "", record: { state: "blocked", title: "Live", msg: "Need input" } });
+            resolvers[1]({ records: [] }); // stale snapshot says empty -> must NOT erase live blocked root!
+          } else {
+            app._handleRexEvent("program_status_removed", { block_id: "block:surv", ids: [""] });
+            resolvers[1]({ records: [{ id: "", state: "blocked", title: "Stale", msg: "Old" }] }); // stale snapshot says blocked -> must NOT resurrect removed root!
+          }
+          await pSync;
+          return {
+            calls,
+            state: app.activity.getBlock("block:surv")?.state || "idle",
+            markedSynced: app.syncedStatusBlocks.has("block:surv"),
+          };
+        }
+        const dblBlocked = await testDoubleOverflow("blocked");
+        const dblRemoved = await testDoubleOverflow("removed");
+
+        // Verify 1,000 post-startup updates leave 0 leaked entries in pendingProgramStatusSync!
+        for (let i = 0; i < 1000; i++) {
+          app._handleRexEvent("program_status_changed", { block_id: "block:surv", id: `spam/${i}`, record: { state: "working", title: "S", msg: "" } });
+          app._handleRexEvent("program_status_removed", { block_id: "block:surv", ids: [`spam/${i}`] });
+        }
+        const pendingAfterSpam = app.pendingProgramStatusSync.size;
+
+        // (g) Rejected blob_read mid-OSC still runs CAN (0x18) in finally so live output is NEVER swallowed (S4-R7-P2-01)!
+        const hPane = app._createPaneRecord("block:rev-1");
+        app.panes.set("block:rev-1", hPane);
+        app.transport.rpc = (m, p) => {
+          if (m === "block.method" && p?.method === "format") {
+            return Promise.resolve({ id: "blob-1", content: "\x1b]0;unterminated-title" });
+          }
+          if (m === "block.method" && p?.method === "blob_read") {
+            return Promise.reject(new Error("blob_read transient error"));
+          }
+          return Promise.resolve({});
+        };
+        await app._hydratePaneViaFormat("session:rev-1", "block:rev-1", hPane);
+        app.wasm.feed(hPane.handle, "LIVE-OK");
+        app.wasm.setSelection(hPane.handle, 0, 0, 0, 6, 0);
+        const liveAfterRejectedBlob = app.wasm.selectedText(hPane.handle);
+
+        // (h) Reconnect `onReady` resets stuck progress/activity BEFORE bootstrap (S3-R7-P3-2)!
+        app.activity.recordProgress("block:gw-2", 1, 80);
+        app.transport.rpc = () => new Promise(() => {}); // freeze bootstrap so we inspect onReady's immediate reset!
+        app.transport.handlers?.onReady?.({ client_id: "client:reconn", server_version: "1.0.1", api_revision: 31, gatewayManagedHydration: true });
+        const activityAfterOnReady = app.activity.byBlock.size;
+
+        // (i) connectTarget() resets prior activity & progress cleanly (S3-R6-P3-1)!
+        app.activity.recordProgress("block:gw-2", 1, 80);
+        app.transport.connect = () => {};
+        app.connectTarget("drv-1");
+        const activityAfterConnect = app.activity.byBlock.size;
+
+        return {
+          moveSessionIds,
+          bootActiveSid,
+          bootActiveWid,
+          inflightAfterOld,
+          revState,
+          cdState,
+          syncRpcCount,
+          trackCap,
+          stateAfterOverflowResync,
+          keysAfterOverflowResync,
+          ghostPruned,
+          preloadedStatusCount,
+          preloadedState,
+          dblBlocked,
+          dblRemoved,
+          pendingAfterSpam,
+          liveAfterRejectedBlob,
+          activityAfterOnReady,
+          activityAfterConnect,
+        };
+      } finally {
+        app.transport.rpc = origRpc;
+        app.transport.connect = origConnect;
+      }
+    });
+    assert.deepEqual(concurrencyCheck.moveSessionIds, ["session:a"], "Stale _moveSession list must not resurrect destroyed session!");
+    assert.equal(concurrencyCheck.bootActiveSid, "session:boot-1", "Superseded _bootstrapSessions must still activate latest session!");
+    assert.equal(concurrencyCheck.bootActiveWid, "window:boot-1", "Superseded _bootstrapSessions must still activate window!");
+    assert.equal(concurrencyCheck.inflightAfterOld, 1, "Prior-gen _refreshSessionView must not decrement current gen refcount!");
+    assert.equal(concurrencyCheck.revState.activeSid, "session:rev-1", "Reverse-order startup must activate newly created session!");
+    assert.equal(concurrencyCheck.revState.activeWid, "window:rev-1", "Reverse-order startup must activate window!");
+    assert.ok(concurrencyCheck.revState.revSubCount >= 1, "Reverse-order startup must send subscribe!");
+    assert.ok(concurrencyCheck.revState.revStatusCount >= 1, "Reverse-order startup must request program_status!");
+    assert.equal(concurrencyCheck.cdState.activeSid, "session:surv", "Create/destroy inverted list order must keep surviving session active!");
+    assert.equal(concurrencyCheck.cdState.activeWid, "window:surv", "Create/destroy inverted list order must activate surviving window!");
+    assert.equal(concurrencyCheck.cdState.hasView, true, "Create/destroy inverted list order must fetch surviving session view!");
+    assert.ok(concurrencyCheck.cdState.cdSurvStatus >= 1, "Create/destroy inverted list order must sync surviving program_status!");
+    assert.equal(concurrencyCheck.syncRpcCount, 2, "Overlapping syncs must coalesce to 1 initial RPC + 1 bounded overflow resync!");
+    assert.ok(concurrencyCheck.trackCap <= 64, `pendingProgramStatusSync IDs must stay <= 64, got ${concurrencyCheck.trackCap}`);
+    assert.equal(concurrencyCheck.stateAfterOverflowResync, "waiting", "Overflow resync must recover untouched blocked root!");
+    assert.deepEqual(concurrencyCheck.keysAfterOverflowResync, [""], "Cleared build/test subtree must stay absent!");
+    assert.equal(concurrencyCheck.ghostPruned, true, "_pruneOrphanPanes must delete orphan pendingProgramStatusSync entries!");
+    assert.equal(concurrencyCheck.preloadedStatusCount, 1, "Preloaded survivor view must still sync initial program_status!");
+    assert.equal(concurrencyCheck.preloadedState, "waiting", "Preloaded survivor view must apply blocked status!");
+    assert.equal(concurrencyCheck.dblBlocked.calls, 2, "Double overflow must stay bounded at 2 RPCs (1 initial + 1 retry)!");
+    assert.equal(concurrencyCheck.dblBlocked.state, "waiting", "Second overflow must NOT erase live blocked root!");
+    assert.equal(concurrencyCheck.dblBlocked.markedSynced, false, "Second overflow must NOT mark block synced!");
+    assert.equal(concurrencyCheck.dblRemoved.calls, 2);
+    assert.equal(concurrencyCheck.dblRemoved.state, "idle", "Second overflow must NOT resurrect removed root!");
+    assert.equal(concurrencyCheck.dblRemoved.markedSynced, false);
+    assert.equal(concurrencyCheck.pendingAfterSpam, 0, "pendingProgramStatusSync must stay 0 after startup completes!");
+    assert.equal(concurrencyCheck.liveAfterRejectedBlob, "LIVE-OK", "Rejected blob_read mid-OSC must emit CAN so live text renders!");
+    assert.equal(concurrencyCheck.activityAfterOnReady, 0, "onReady must clear stale activity/progress entries on reconnect!");
+    assert.equal(concurrencyCheck.activityAfterConnect, 0, "connectTarget() must clear stale activity/progress entries!");
+    assert.deepEqual(gwErrors, [], `Gateway mode page/console errors: ${gwErrors.join("; ")}`);
+    await gwPage.close();
+    await mobilePage.close();
+  });
+
+  console.log(`\nALL ${results.length} E2E SUITES PASSED.`);
+} finally {
+  await browser.close();
+  server.close();
+}

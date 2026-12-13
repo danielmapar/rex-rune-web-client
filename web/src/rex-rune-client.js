@@ -1,0 +1,62 @@
+// Public decoupled library entrypoint for Rex Rune Web Client.
+// Consumed both by standalone deployments and embedded host applications.
+
+import { RexRuneWorkspace } from "./ui/workspace.js";
+export { GatewayRexTransport, MockRexTransport } from "./transport.js";
+export { REX_THEMES, getThemeById, parseGhosttyTheme } from "./themes.js";
+export { loadRexRuneWasm } from "./wasm-bridge.js";
+export {
+  MIN_SPLIT_RATIO,
+  MAX_SPLIT_RATIO,
+  SHELL_LAYOUT,
+  clampSplitRatio,
+  collectWindowBlocks,
+  firstLeafBlockId,
+  getActiveWindow,
+  getFloatingLayers,
+  getSessionId,
+  getSessionWindows,
+  getTiledLayer,
+  getWindowId,
+  getZoomedBlockId,
+  lastLeafBlockId,
+  resizeAnchorsForSplit,
+  resolveRenderLayout,
+  rexRpc,
+} from "./rex-schema.js";
+export {
+  FRAME_INPUT,
+  FRAME_OUTPUT,
+  CLOSE_REAUTH_REQUIRED,
+  containsControlChars,
+  decodeBinaryFrame,
+  decodeRexPwdUrl,
+  encodeInputFrame,
+  encodeKeyEvent,
+  fuzzyScore,
+  hasEmbeddedCredentials,
+  isSafeTerminalLink,
+  needsPasteConfirm,
+  parseOsc7501,
+  resolveSessionLabel,
+  resolveTabLabel,
+  sanitizeDisplayText,
+  sanitizePasteText,
+  shellQuoteArg,
+} from "./protocol.js";
+
+/**
+ * Mounts a full Rex Rune 0.19.0 browser terminal workspace into `container`.
+ *
+ * @param {HTMLElement} container
+ * @param {object} options
+ * @param {object} options.transport - GatewayRexTransport, MockRexTransport, or custom adapter
+ * @param {string|Uint8Array} [options.wasmUrl] - URL or raw bytes of rex_rune_wasm.wasm
+ * @param {function} [options.onToast]
+ * @param {function} [options.onAttentionChange]
+ * @param {function} [options.onTitleChange]
+ * @param {object} [options.initialSettings]
+ */
+export function mountRexRuneClient(container, options = {}) {
+  return new RexRuneWorkspace(container, options);
+}

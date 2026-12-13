@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rex Rune Web Client — Browser Engine Benchmarks</title>
+  <link rel="stylesheet" href="/benchmarks/node_modules/@xterm/xterm/css/xterm.css" />
+  <style>
+    html, body { margin: 0; padding: 0; background: #0d1117; color: #e6edf3; font-family: monospace; }
+    #stage { width: 1120px; height: 740px; position: relative; overflow: hidden; background: #0d1117; }
+    #stage canvas { width: 100%; height: 100%; display: block; }
+    #multi { width: 1200px; height: 840px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; }
+    .pane-box { position: relative; overflow: hidden; width: 100%; height: 100%; background: #0d1117; }
+    .pane-box canvas { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="multi" style="display:none">
+    <div class="pane-box" id="p0"></div>
+    <div class="pane-box" id="p1"></div>
+    <div class="pane-box" id="p2"></div>
+    <div class="pane-box" id="p3"></div>
+  </div>
+
+  <script type="module">
+    import { loadRexRuneWasm } from "/web/src/wasm-bridge.js";
+    import { WebGL2TerminalRenderer } from "/web/src/renderer-webgl2.js";
+    import { Canvas2DTerminalRenderer } from "/web/src/renderer-canvas2d.js";
+    import { fuzzyScore as prodJsFuzzyScore } from "/web/src/protocol.js";
+    import { Terminal as XtermTerminal } from "/benchmarks/node_modules/@xterm/xterm/lib/xterm.mjs";
+    import { WebglAddon } from "/benchmarks/node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs";
+    import { SearchAddon } from "/benchmarks/node_modules/@xterm/addon-search/lib/addon-search.mjs";
+    import * as GhosttyWeb from "/benchmarks/node_modules/ghostty-web/dist/ghostty-web.js";
+    import { Terminal as ResttyTerminal } from "/benchmarks/node_modules/restty/dist/xterm.js";
+
+    const encoder = new TextEncoder();
+
+    function percentile(arr, p) {
+      if (!arr.length) throw new Error("Empty sample array in percentile()");
+      for (const v of arr) {
+        if (typeof v !== "number" || !Number.isFinite(v)) {
+          throw new Error(`Non-finite sample in percentile(): ${String(v)}`);
+        }
+      }
+      const sorted = [...arr].sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p));
+      return sorted[idx];
+    }
+
+    function nextRaf() {
+      return new Promise((r) => requestAnimationFrame(r));
+    }
+
+    function makeLogChunks(totalBytes = 10 * 1024 * 1024) {
+      const sampleLine =
+        "\x1b[38;2;88;166;255m2026-12-12T14:40:00Z\x1b[0m \x1b[1;32mINFO\x1b[0m [rex::worker] compiling crate=rex-rune-core target=wasm32-simd128 latency=0.14ms ok\r\n";
+      const linesPerChunk = Math.ceil(65536 / sampleLine.length);
+      const chunkStr = sampleLine.repeat(linesPerChunk);
+      const chunkBytes = encoder.encode(chunkStr);
+      const count = Math.ceil(totalBytes / chunkBytes.byteLength);
+      return { chunkStr, chunkBytes, count, totalBytes: count * chunkBytes.byteLength };
+    }
+
+    function makeTuiFrames(count = 120) {
+      const framesStr = [];
+      const framesBytes = [];
+      for (let f = 0; f < count; f++) {
+        let s = "\x1b[?2026h\x1b[H";
+        for (let r = 0; r < 40; r++) {
+          const pct = (f * 7 + r * 11) % 100;
+          const barLen = Math.floor(pct / 2);
+          const red = Math.min(255, pct * 2 + 40);
+          const grn = Math.max(40, 220 - pct * 2);
+          s += `\x1b[38;2;${red};${grn};120mCPU${String(r).padStart(2, "0")} [${"#".repeat(barLen)}${".".repeat(50 - barLen)}] ${String(pct).padStart(3, " ")}%  frame=${String(f).padStart(4, "0")}  mem=14.2GiB\x1b[0m\x1b[K`;
+          if (r < 39) s += "\r\n";
+        }
+        s += "\x1b[?2026l";
+        framesStr.push(s);
+        framesBytes.push(encoder.encode(s));
+      }
+      return { framesStr, framesBytes };
+    }
+
+    function makeUnicodeCjkFrames(count = 80) {
+      const framesStr = [];
+      const framesBytes = [];
+      for (let f = 0; f < count; f++) {
+        let s = "\x1b[?2026h\x1b[H";
+        s += "┌" + "─".repeat(118) + "┐\r\n";
+        for (let r = 1; r < 39; r++) {
+          const pct = (f * 5 + r * 9) % 100;
+          const bar = "█".repeat(Math.floor(pct / 4)) + "░".repeat(25 - Math.floor(pct / 4));
+          s += `│ \x1b[38;2;88;166;255mノード${String(r).padStart(2, "0")}\x1b[0m │ 状態:正常 │ ${bar} ${String(pct).padStart(3, " ")}% │ 処理中フレーム #${String(f).padStart(3, "0")} │\x1b[K\r\n`;
+        }
+        s += "└" + "─".repeat(118) + "┘\x1b[?2026l";
+        framesStr.push(s);
+        framesBytes.push(encoder.encode(s));
+      }
+      return { framesStr, framesBytes };
+    }
+
+    function makeScrollbackPayload(lines = 50_000) {
+      const chunks = [];
+      let cur = "";
+      for (let i = 0; i < lines; i++) {
+        const tag = (i % 200 === 42) ? "CRITICAL_NEEDLE_99" : "normal_telemetry_ok";
+        cur += `line=${String(i).padStart(6, "0")} host=worker-01 status=${tag} seq=${i * 13}\r\n`;
+        if (cur.length >= 65536) {
+          chunks.push(cur);
+          cur = "";
+        }
+      }
+      if (cur) chunks.push(cur);
+      return { chunksStr: chunks, chunksBytes: chunks.map((c) => encoder.encode(c)) };
+    }
+
+    function clearStage() {
+      const stage = document.getElementById("stage");
+      stage.textContent = "";
+      stage.style.display = "block";
+      document.getElementById("multi").style.display = "none";
+      return stage;
+    }
+
+    async function benchRexRuneWasm(mode) {
+      const stage = clearStage();
+      const tInit0 = performance.now();
+      const wasm = await loadRexRuneWasm("/target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm");
+      const canvas = document.createElement("canvas");
+      stage.appendChild(canvas);
+      const renderer = mode === "webgl2"
+        ? new WebGL2TerminalRenderer(canvas, { fontSize: 13 })
+        : new Canvas2DTerminalRenderer(canvas, { fontSize: 13 });
+      renderer.resizeCanvas(1120, 740, 120, 40);
+      const handle = wasm.createTerminal(120, 40, 60_000);
+      renderer.render(wasm, handle, { force: true });
+      await nextRaf();
+      const initMs = performance.now() - tInit0;
+
+      // Warmup
+      const warm = makeLogChunks(512 * 1024);
+      for (let i = 0; i < warm.count; i++) wasm.feed(handle, warm.chunkBytes);
+      renderer.render(wasm, handle, { force: true });
+      await nextRaf();
+      wasm.reset(handle);
+
+      // B1: 10 MiB bulk ANSI ingestion — parse-only vs render+nextRaf (symmetric barrier across all engines)
+      const log = makeLogChunks(10 * 1024 * 1024);
+      const tB1 = performance.now();
+      for (let i = 0; i < log.count; i++) wasm.feed(handle, log.chunkBytes);
+      const b1ParseMs = performance.now() - tB1;
+      renderer.render(wasm, handle, { force: true });
+      await nextRaf();
+      const b1RenderRafMs = performance.now() - tB1;
+
+      // B2: 120 full-screen 120x40 TUI redraws (VT parse + draw submission time)
+      const tui = makeTuiFrames(120);
+      const frameTimes = [];
+      for (let i = 0; i < tui.framesBytes.length; i++) {
+        const tf0 = performance.now();
+        wasm.feed(handle, tui.framesBytes[i]);
+        renderer.render(wasm, handle, { force: true });
+        frameTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      // B2-sync: 10 full-screen frames with 1px gl.readPixels raster completion (WebGL2 SwiftShader disclosure)
+      let b2RasterSyncP50 = null;
+      if (renderer.syncPixel) {
+        const syncTimes = [];
+        for (let i = 0; i < 10; i++) {
+          const tf0 = performance.now();
+          wasm.feed(handle, tui.framesBytes[i]);
+          renderer.render(wasm, handle, { force: true });
+          renderer.syncPixel();
+          syncTimes.push(performance.now() - tf0);
+        }
+        b2RasterSyncP50 = +percentile(syncTimes, 0.5).toFixed(2);
+      }
+
+      // B5: 80 Unicode box-drawing + wide CJK TUI redraws (VT parse + draw submission time)
+      const cjk = makeUnicodeCjkFrames(80);
+      const cjkTimes = [];
+      for (let i = 0; i < cjk.framesBytes.length; i++) {
+        const tf0 = performance.now();
+        wasm.feed(handle, cjk.framesBytes[i]);
+        renderer.render(wasm, handle, { force: true });
+        cjkTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      // B3: 50,000-line scrollback search
+      wasm.reset(handle);
+      const sb = makeScrollbackPayload(50_000);
+      for (const ch of sb.chunksBytes) wasm.feed(handle, ch);
+      const tB3 = performance.now();
+      const matches = wasm.search(handle, "critical_needle_99", false);
+      const b3Ms = performance.now() - tB3;
+
+      // B4: 4-pane simultaneous streaming (100 bursts)
+      wasm.freeTerminal(handle);
+      renderer.dispose();
+      stage.style.display = "none";
+      const multi = document.getElementById("multi");
+      multi.style.display = "grid";
+      const panes = [];
+      for (let p = 0; p < 4; p++) {
+        const box = document.getElementById(`p${p}`);
+        box.textContent = "";
+        const c = document.createElement("canvas");
+        box.appendChild(c);
+        const r = mode === "webgl2" ? new WebGL2TerminalRenderer(c, { fontSize: 12 }) : new Canvas2DTerminalRenderer(c, { fontSize: 12 });
+        r.resizeCanvas(598, 418, 80, 24);
+        const h = wasm.createTerminal(80, 24, 5000);
+        panes.push({ r, h });
+      }
+      const multiFrames = [];
+      const burst = encoder.encode("\x1b[32m[pane]\x1b[0m build step ok latency=0.2ms \x1b[36mactive\x1b[0m\r\n".repeat(12));
+      const tB4 = performance.now();
+      for (let step = 0; step < 100; step++) {
+        const tf0 = performance.now();
+        for (const p of panes) {
+          wasm.feed(p.h, burst);
+        }
+        multiFrames.push(performance.now() - tf0);
+      }
+      // Coalesce rendering to rAF identically to RexRuneWorkspace._startRenderLoop(), xterm.js, and ghostty-web!
+      for (const p of panes) p.r.render(wasm, p.h, { force: true });
+      await nextRaf();
+      const b4Ms = performance.now() - tB4;
+      for (const p of panes) {
+        wasm.freeTerminal(p.h);
+        p.r.dispose();
+      }
+
+      return {
+        engine: `rex-rune-wasm (${mode})`,
+        initMs: +initMs.toFixed(2),
+        b1_bytes: log.totalBytes,
+        b1_parse_ms: +b1ParseMs.toFixed(2),
+        b1_render_raf_ms: +b1RenderRafMs.toFixed(2),
+        b2_submit_p50_ms: +percentile(frameTimes, 0.5).toFixed(3),
+        b2_submit_p99_ms: +percentile(frameTimes, 0.99).toFixed(3),
+        b2_raster_sync_p50_ms: b2RasterSyncP50,
+        b3_search50k_ms: +b3Ms.toFixed(3),
+        b3_matches: matches,
+        b4_4pane_total_ms: +b4Ms.toFixed(2),
+        b4_4pane_p99_ms: +percentile(multiFrames, 0.99).toFixed(3),
+        b5_cjk_submit_p50_ms: +percentile(cjkTimes, 0.5).toFixed(3),
+        b5_cjk_submit_p99_ms: +percentile(cjkTimes, 0.99).toFixed(3),
+      };
+    }
+
+    async function benchXterm(useWebgl) {
+      const stage = clearStage();
+      const tInit0 = performance.now();
+      const term = new XtermTerminal({ cols: 120, rows: 40, scrollback: 60_000, fontSize: 13, allowProposedApi: true });
+      const search = new SearchAddon();
+      term.loadAddon(search);
+      term.open(stage);
+      if (useWebgl) term.loadAddon(new WebglAddon());
+      await nextRaf();
+      const initMs = performance.now() - tInit0;
+
+      const writeAll = (t, chunks) => new Promise((resolve) => {
+        for (let i = 0; i < chunks.length - 1; i++) t.write(chunks[i]);
+        t.write(chunks[chunks.length - 1], resolve);
+      });
+
+      const warm = makeLogChunks(512 * 1024);
+      await writeAll(term, Array.from({ length: warm.count }, () => warm.chunkBytes));
+      await nextRaf();
+      term.reset();
+
+      const log = makeLogChunks(10 * 1024 * 1024);
+      const arr = Array.from({ length: log.count }, () => log.chunkBytes);
+      const tB1 = performance.now();
+      await writeAll(term, arr);
+      const b1ParseMs = performance.now() - tB1;
+      await nextRaf();
+      const b1RenderRafMs = performance.now() - tB1;
+
+      const tui = makeTuiFrames(120);
+      const frameTimes = [];
+      for (let i = 0; i < tui.framesStr.length; i++) {
+        const tf0 = performance.now();
+        await new Promise((r) => term.write(tui.framesStr[i], r));
+        frameTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      const cjk = makeUnicodeCjkFrames(80);
+      const cjkTimes = [];
+      for (let i = 0; i < cjk.framesStr.length; i++) {
+        const tf0 = performance.now();
+        await new Promise((r) => term.write(cjk.framesStr[i], r));
+        cjkTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      term.reset();
+      const sb = makeScrollbackPayload(50_000);
+      await writeAll(term, sb.chunksStr);
+      const tB3 = performance.now();
+      let found = 0;
+      const onRes = search.onDidChangeResults((e) => { found = e.resultCount; });
+      search.findNext("critical_needle_99", { caseSensitive: false, decorations: { matchOverviewRuler: "#ff0", activeMatchColorOverviewRuler: "#0ff" } });
+      const b3Ms = performance.now() - tB3;
+      onRes.dispose();
+
+      term.dispose();
+      stage.style.display = "none";
+      const multi = document.getElementById("multi");
+      multi.style.display = "grid";
+      const panes = [];
+      for (let p = 0; p < 4; p++) {
+        const box = document.getElementById(`p${p}`);
+        box.textContent = "";
+        const t = new XtermTerminal({ cols: 80, rows: 24, scrollback: 5000, fontSize: 12 });
+        t.open(box);
+        // Never silently downgrade xterm WebGL2 to DOM in the WebGL2 benchmark!
+        if (useWebgl) t.loadAddon(new WebglAddon());
+        panes.push(t);
+      }
+      const burst = "\x1b[32m[pane]\x1b[0m build step ok latency=0.2ms \x1b[36mactive\x1b[0m\r\n".repeat(12);
+      const multiFrames = [];
+      const tB4 = performance.now();
+      // Symmetric tight-loop burst queueing across all 4 panes, awaiting parser drain + rAF at end!
+      const drainPromises = [];
+      for (let step = 0; step < 100; step++) {
+        const tf0 = performance.now();
+        for (const t of panes) {
+          if (step === 99) {
+            drainPromises.push(new Promise((r) => t.write(burst, r)));
+          } else {
+            t.write(burst);
+          }
+        }
+        multiFrames.push(performance.now() - tf0);
+      }
+      await Promise.all(drainPromises);
+      await nextRaf();
+      const b4Ms = performance.now() - tB4;
+      for (const t of panes) t.dispose();
+
+      return {
+        engine: useWebgl ? "xterm@6.0 + WebGL2" : "xterm@6.0 (DOM baseline)",
+        initMs: +initMs.toFixed(2),
+        b1_bytes: log.totalBytes,
+        b1_parse_ms: +b1ParseMs.toFixed(2),
+        b1_render_raf_ms: +b1RenderRafMs.toFixed(2),
+        b2_submit_p50_ms: +percentile(frameTimes, 0.5).toFixed(3),
+        b2_submit_p99_ms: +percentile(frameTimes, 0.99).toFixed(3),
+        b2_raster_sync_p50_ms: null,
+        b3_search50k_ms: +b3Ms.toFixed(3),
+        b3_matches: found,
+        b4_4pane_total_ms: +b4Ms.toFixed(2),
+        b4_4pane_p99_ms: +percentile(multiFrames, 0.99).toFixed(3),
+        b5_cjk_submit_p50_ms: +percentile(cjkTimes, 0.5).toFixed(3),
+        b5_cjk_submit_p99_ms: +percentile(cjkTimes, 0.99).toFixed(3),
+      };
+    }
+
+    async function benchGhosttyWeb() {
+      const stage = clearStage();
+      const tInit0 = performance.now();
+      await GhosttyWeb.init();
+      const term = new GhosttyWeb.Terminal({ cols: 120, rows: 40, scrollback: 60_000, fontSize: 13 });
+      term.open(stage);
+      await nextRaf();
+      const initMs = performance.now() - tInit0;
+
+      const warm = makeLogChunks(512 * 1024);
+      for (let i = 0; i < warm.count; i++) term.write(warm.chunkBytes);
+      await nextRaf();
+      term.reset();
+
+      const log = makeLogChunks(10 * 1024 * 1024);
+      const tB1 = performance.now();
+      for (let i = 0; i < log.count; i++) term.write(log.chunkBytes);
+      const b1ParseMs = performance.now() - tB1;
+      await nextRaf();
+      const b1RenderRafMs = performance.now() - tB1;
+
+      const tui = makeTuiFrames(120);
+      const frameTimes = [];
+      for (let i = 0; i < tui.framesBytes.length; i++) {
+        const tf0 = performance.now();
+        term.write(tui.framesBytes[i]);
+        frameTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      const cjk = makeUnicodeCjkFrames(80);
+      const cjkTimes = [];
+      for (let i = 0; i < cjk.framesBytes.length; i++) {
+        const tf0 = performance.now();
+        term.write(cjk.framesBytes[i]);
+        cjkTimes.push(performance.now() - tf0);
+      }
+      await nextRaf();
+
+      term.reset();
+      const sb = makeScrollbackPayload(50_000);
+      for (const ch of sb.chunksBytes) term.write(ch);
+      await nextRaf();
+      const tB3 = performance.now();
+      let matches = 0;
+      const buf = term.buffer?.active;
+      if (buf) {
+        const needle = "critical_needle_99";
+        for (let i = 0; i < buf.length; i++) {
+          const ln = buf.getLine(i)?.translateToString(true);
+          if (ln && ln.toLowerCase().includes(needle)) matches++;
+        }
+      }
+      const b3Ms = performance.now() - tB3;
+
+      term.dispose();
+      stage.style.display = "none";
+      const multi = document.getElementById("multi");
+      multi.style.display = "grid";
+      const panes = [];
+      for (let p = 0; p < 4; p++) {
+        const box = document.getElementById(`p${p}`);
+        box.textContent = "";
+        const t = new GhosttyWeb.Terminal({ cols: 80, rows: 24, scrollback: 5000, fontSize: 12 });
+        t.open(box);
+        panes.push(t);
+      }
+      const burst = encoder.encode("\x1b[32m[pane]\x1b[0m build step ok latency=0.2ms \x1b[36mactive\x1b[0m\r\n".repeat(12));
+      const multiFrames = [];
+      const tB4 = performance.now();
+      for (let step = 0; step < 100; step++) {
+        const tf0 = performance.now();
+        for (const t of panes) t.write(burst);
+        multiFrames.push(performance.now() - tf0);
+      }
+      await nextRaf();
+      const b4Ms = performance.now() - tB4;
+      for (const t of panes) t.dispose();
+
+      return {
+        engine: "ghostty-web@0.4 (libghostty WASM + Canvas2D)",
+        initMs: +initMs.toFixed(2),
+        b1_bytes: log.totalBytes,
+        b1_parse_ms: +b1ParseMs.toFixed(2),
+        b1_render_raf_ms: +b1RenderRafMs.toFixed(2),
+        b2_submit_p50_ms: +percentile(frameTimes, 0.5).toFixed(3),
+        b2_submit_p99_ms: +percentile(frameTimes, 0.99).toFixed(3),
+        b2_raster_sync_p50_ms: null,
+        b3_search50k_ms: +b3Ms.toFixed(3),
+        b3_matches: matches,
+        b4_4pane_total_ms: +b4Ms.toFixed(2),
+        b4_4pane_p99_ms: +percentile(multiFrames, 0.99).toFixed(3),
+        b5_cjk_submit_p50_ms: +percentile(cjkTimes, 0.5).toFixed(3),
+        b5_cjk_submit_p99_ms: +percentile(cjkTimes, 0.99).toFixed(3),
+      };
+    }
+
+    async function benchRestty() {
+      const stage = clearStage();
+      const tInit0 = performance.now();
+      const term = new ResttyTerminal({ cols: 120, rows: 40, fontSize: 13 });
+      term.open(stage);
+      await new Promise((r) => term.write("boot\r\n", r));
+      await nextRaf();
+      const initMs = performance.now() - tInit0;
+
+      // restty's xterm wrapper buffers writes into an async queue and fires callbacks immediately;
+      // report queue-submission timing honestly as null for synchronous parse completion!
+      const log = makeLogChunks(10 * 1024 * 1024);
+      const tB1 = performance.now();
+      await new Promise((resolve) => {
+        for (let i = 0; i < log.count - 1; i++) term.write(log.chunkStr);
+        term.write(log.chunkStr, resolve);
+      });
+      const b1QueueMs = performance.now() - tB1;
+      await nextRaf();
+
+      term.dispose();
+      return {
+        engine: "restty@0.3 (libghostty WASM + WebGPU/WebGL2)",
+        initMs: +initMs.toFixed(2),
+        b1_bytes: log.totalBytes,
+        b1_parse_ms: null,
+        b1_render_raf_ms: null,
+        b1_async_queue_only_ms: +b1QueueMs.toFixed(2),
+        b2_submit_p50_ms: null,
+        b2_submit_p99_ms: null,
+        b2_raster_sync_p50_ms: null,
+        b3_search50k_ms: null,
+        b3_matches: null,
+        b4_4pane_total_ms: null,
+        b4_4pane_p99_ms: null,
+        b5_cjk_submit_p50_ms: null,
+        b5_cjk_submit_p99_ms: null,
+      };
+    }
+
+    window.__runSingleEngine = async (id) => {
+      switch (id) {
+        case "rex-webgl2": return benchRexRuneWasm("webgl2");
+        case "rex-canvas2d": return benchRexRuneWasm("canvas2d");
+        case "xterm-dom": return benchXterm(false);
+        case "xterm-webgl2": return benchXterm(true);
+        case "ghostty-web": return benchGhosttyWeb();
+        case "restty": return benchRestty();
+        default: throw new Error(`Unknown engine: ${id}`);
+      }
+    };
+
+    // Benchmark REAL production `fuzzyScore` from `web/src/protocol.js` against WASM bridge (3-trial median).
+    window.__runFuzzyBench = async () => {
+      const wasm = await loadRexRuneWasm("/target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm");
+      const items = [];
+      for (let i = 0; i < 2000; i++) {
+        items.push(`Session #${i} · Split Pane Right — worker-node-${i % 32}/src/terminal/pane_${i}.rs`);
+      }
+      const queries = ["spri", "term", "w32rs", "pane99", "splt"];
+
+      const jsTimes = [];
+      const wasmTimes = [];
+      const jsHitCounts = [];
+      const wasmHitCounts = [];
+      for (let trial = 0; trial < 3; trial++) {
+        let jsHits = 0;
+        const tJs0 = performance.now();
+        for (const q of queries) for (const it of items) if (prodJsFuzzyScore(q, it) !== null) jsHits++;
+        jsTimes.push(performance.now() - tJs0);
+        jsHitCounts.push(jsHits);
+
+        let wasmHits = 0;
+        const tWasm0 = performance.now();
+        for (const q of queries) for (const it of items) if (wasm.fuzzyScore(q, it) !== null) wasmHits++;
+        wasmTimes.push(performance.now() - tWasm0);
+        wasmHitCounts.push(wasmHits);
+
+        if (jsHits !== wasmHits) {
+          throw new Error(`Fuzzy hit mismatch on trial ${trial}: js=${jsHits} wasm=${wasmHits}`);
+        }
+      }
+      if (new Set(jsHitCounts).size !== 1 || new Set(wasmHitCounts).size !== 1) {
+        throw new Error(`Inconsistent fuzzy hit counts across trials: js=${jsHitCounts} wasm=${wasmHitCounts}`);
+      }
+      return {
+        items: items.length * queries.length,
+        jsTimes: jsTimes.map((x) => +x.toFixed(3)),
+        wasmTimes: wasmTimes.map((x) => +x.toFixed(3)),
+        jsMs: +percentile(jsTimes, 0.5).toFixed(2),
+        wasmMs: +percentile(wasmTimes, 0.5).toFixed(2),
+        jsHits: jsHitCounts[0],
+        wasmHits: wasmHitCounts[0],
+      };
+    };
+  </script>
+</body>
+</html>

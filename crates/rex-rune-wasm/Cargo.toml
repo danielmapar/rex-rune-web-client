@@ -1,0 +1,16 @@
+[package]
+name = "rex-rune-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-copy wasm32-unknown-unknown (+simd128) WebAssembly ABI for rex-rune-core."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rex-rune-core = { path = "../rex-rune-core" }
+
+[lints]
+workspace = true
