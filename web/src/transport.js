@@ -137,6 +137,7 @@ export class GatewayRexTransport {
     this.targetsUrl = targetsUrl;
     this.wsBaseUrl = wsBaseUrl;
     this.ws = null;
+    this.connectSeq = 0;
     this.rpcSeq = 1;
     this.pending = new Map();
     this.handlers = {
@@ -154,7 +155,7 @@ export class GatewayRexTransport {
   }
 
   async listTargets() {
-    const resp = await fetch(this.targetsUrl, { credentials: "same-origin" });
+    const resp = await fetch(this.targetsUrl, { credentials: "same-origin", cache: "no-store" });
     if (resp.status === 401 || resp.status === 403) {
       const err = new Error("Sign in required");
       err.code = "auth_expired";
@@ -167,8 +168,24 @@ export class GatewayRexTransport {
     return Array.isArray(data?.targets) ? data.targets : [];
   }
 
+  /**
+   * Probes `targetsUrl` to distinguish a scheduled gateway lifetime refresh (4401 with a still-valid
+   * session cookie) from a genuinely expired login (HTTP 401/403).
+   */
+  async probeAuth() {
+    try {
+      const resp = await fetch(this.targetsUrl, { credentials: "same-origin", cache: "no-store" });
+      if (resp.status === 401 || resp.status === 403) return "expired";
+      if (resp.ok) return "ok";
+      return "transient";
+    } catch {
+      return "transient";
+    }
+  }
+
   connect(targetId) {
     this.disconnect();
+    const seq = ++this.connectSeq;
     this.handlers.onState("connecting");
     const url = resolveGatewayWsUrl(this.wsBaseUrl, targetId);
 
@@ -248,7 +265,24 @@ export class GatewayRexTransport {
       this.ws = null;
       this._rejectAll("WebSocket closed");
       if (ev.code === CLOSE_REAUTH_REQUIRED) {
-        this.handlers.onState("auth_expired");
+        // Gateways periodically close long-lived sockets with 4401 to re-verify session cookies:
+        // probe targetsUrl first and silently reconnect when still authenticated!
+        this.handlers.onState("reconnecting", "Refreshing session…", { deferReconnect: true });
+        this.probeAuth().then((status) => {
+          if (this.connectSeq !== seq) return;
+          if (status === "expired") {
+            this.handlers.onState("auth_expired", "Sign in required");
+          } else if (status === "ok") {
+            this.handlers.onState("reconnecting", "Refreshing session…", { immediate: true });
+          } else {
+            this.handlers.onState("reconnecting", "Session check failed — retrying…");
+          }
+        });
+      } else if (ev.code === 1000 && ev.reason === "idle_timeout") {
+        // Do not auto-reconnect abandoned tabs after server inactivity timeout.
+        this.handlers.onState("idle_disconnected", "Disconnected after inactivity");
+      } else if (ev.code === 1000) {
+        this.handlers.onState("disconnected", ev.reason || "Disconnected");
       } else {
         this.handlers.onState("reconnecting", ev.reason || `closed (${ev.code})`);
       }
@@ -261,6 +295,7 @@ export class GatewayRexTransport {
   }
 
   disconnect() {
+    this.connectSeq++;
     if (this.ws) {
       const old = this.ws;
       this.ws = null;

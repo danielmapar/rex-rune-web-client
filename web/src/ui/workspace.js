@@ -130,6 +130,8 @@ export class RexRuneWorkspace {
     this.onAttentionChange = options.onAttentionChange || null;
     this.onTitleChange = options.onTitleChange || null;
     this.onStateChange = options.onStateChange || null;
+    this.capabilities = { programResume: true, ...(options.capabilities || {}) };
+    this._activePasteModalBlockId = null;
 
     this.settings = loadStoredSettings(options.initialSettings);
     this.wasm = null;
@@ -318,13 +320,30 @@ export class RexRuneWorkspace {
   _wireTransport() {
     if (!this.transport) return;
     this.transport.setHandlers({
-      onState: (st, detail) => {
+      onState: (st, detail, meta = {}) => {
         this.connState = st;
         this.connDetail = detail || "";
+        if (st !== "connected") {
+          this._expirePasteModal(null);
+        }
         this.onStateChange?.({ state: this.connState, detail: this.connDetail });
         this._scheduleChromeRender();
         if (st === "reconnecting" && !this.disposed) {
-          this._scheduleReconnect();
+          if (meta?.deferReconnect) {
+            clearTimeout(this.reconnectTimer);
+          } else if (meta?.immediate) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectAttempt = 0;
+            this.reconnectTimer = setTimeout(() => {
+              if (!this.disposed && this.connState === "reconnecting" && this.selectedTargetId) {
+                this.transport.connect(this.selectedTargetId);
+              }
+            }, 0);
+          } else {
+            this._scheduleReconnect();
+          }
+        } else if (st === "auth_expired" || st === "idle_disconnected" || st === "disconnected" || st === "error") {
+          clearTimeout(this.reconnectTimer);
         }
       },
       onReady: async (info) => {
@@ -366,25 +385,78 @@ export class RexRuneWorkspace {
     });
   }
 
+  _findBlockMeta(blockId) {
+    if (!blockId) return null;
+    for (const view of this.views.values()) {
+      for (const w of getSessionWindows(view)) {
+        const meta = collectWindowBlocks(w).find((b) => b.block_id === blockId);
+        if (meta) return meta;
+      }
+    }
+    return null;
+  }
+
+  _canResizeBlock(blockId) {
+    const meta = this._findBlockMeta(blockId);
+    if (!meta?.owner || !this.myClientId) return true;
+    return meta.owner === this.myClientId;
+  }
+
+  _expirePasteModal(blockId) {
+    if (this._activePasteModalBlockId && (!blockId || this._activePasteModalBlockId === blockId)) {
+      this._activePasteModalBlockId = null;
+      if (this.modals.isOpen()) this.modals.close();
+    }
+  }
+
+  _applyRemoteGeometry(pane, cols, rows) {
+    if (!pane || !this.wasm || !(cols >= 2) || !(rows >= 1)) return;
+    pane.remoteCols = cols;
+    pane.remoteRows = rows;
+    if (pane.cols !== cols || pane.rows !== rows) {
+      this.wasm.resize(pane.handle, cols, rows);
+      pane.cols = cols;
+      pane.rows = rows;
+    }
+    if (pane.mounted && pane.renderer) {
+      const rect = pane.canvasWrap.getBoundingClientRect();
+      if (rect.width >= 20 && rect.height >= 20) {
+        try {
+          pane.renderer.resizeCanvas(rect.width, rect.height, cols, rows);
+        } catch {
+          this._fallbackPaneToCanvas2D(pane);
+        }
+      }
+    }
+    pane.dirty = true;
+  }
+
   _handleBlockLifecycle(msg) {
     const bid = msg?.block_id;
     if (!bid) return;
     // Strict subscription generation validation (R4-P2-01):
-    // reject null, string, non-integer, or mismatched sub_gen, AND require sub_gen whenever expectedGen > 1!
+    // reject null, string, non-integer, or mismatched sub_gen, AND require sub_gen whenever expectedGen > 1
+    // (except gateway-level `block.write_error` rejections which do not always carry a `sub_gen`).
     const expectedGen = this.subGens.get(bid) || 1;
     if (msg.sub_gen === undefined) {
-      if (expectedGen > 1) return;
+      if (expectedGen > 1 && msg.type !== "block.write_error") return;
     } else if (typeof msg.sub_gen !== "number" || !Number.isInteger(msg.sub_gen) || msg.sub_gen !== expectedGen) {
       return;
     }
 
     if (msg.type === "block.hydrating") {
+      this._expirePasteModal(bid);
       let pane = this.panes.get(bid);
       if (!pane && this.wasm && this._isKnownBlock(bid)) pane = this._createPaneRecord(bid);
       if (pane && this.wasm) {
         pane.hydrating = true;
         pane.hydrated = false;
         this.wasm.reset(pane.handle);
+        const cols = Number(msg.cols || msg.columns || 0);
+        const rows = Number(msg.rows || 0);
+        if (cols >= 2 && rows >= 1) {
+          this._applyRemoteGeometry(pane, cols, rows);
+        }
         pane.dirty = true;
       }
       this.failedBlocks.delete(bid);
@@ -392,35 +464,64 @@ export class RexRuneWorkspace {
       const pane = this.panes.get(bid);
       const cols = Number(msg.cols || msg.columns || 0);
       const rows = Number(msg.rows || 0);
-      if (pane && this.wasm && cols >= 2 && rows >= 1) {
-        this.wasm.resize(pane.handle, cols, rows);
-        pane.cols = cols;
-        pane.rows = rows;
-        if (pane.mounted && pane.renderer) {
-          const rect = pane.canvasWrap.getBoundingClientRect();
-          if (rect.width >= 20 && rect.height >= 20) {
-            try {
-              pane.renderer.resizeCanvas(rect.width, rect.height, cols, rows);
-            } catch {
-              this._fallbackPaneToCanvas2D(pane);
-            }
+      if (pane && cols >= 2 && rows >= 1) {
+        this._applyRemoteGeometry(pane, cols, rows);
+      }
+    } else if (msg.type === "block.apc") {
+      const apc = msg.apc;
+      if (apc?.type === "resize") {
+        const cols = Number(apc.cols || apc.columns || 0);
+        const rows = Number(apc.rows || 0);
+        const pane = this.panes.get(bid);
+        if (pane && cols >= 2 && rows >= 1) {
+          pane.remoteCols = cols;
+          pane.remoteRows = rows;
+          if (!this._canResizeBlock(bid) || pane.hydrating) {
+            this._applyRemoteGeometry(pane, cols, rows);
           }
         }
-        pane.dirty = true;
+      } else if (apc?.type === "child_exited") {
+        const code = Number(apc.exit_code ?? 0);
+        const st = code === 0 ? "done" : "error";
+        this.activity.setBlockRecord(bid, "_exit", { state: st, label: code === 0 ? "Exited 0" : `Exit ${code}` });
+        this._updatePaneHeaders();
+        this._scheduleChromeRender();
       }
     } else if (msg.type === "block.hydrated" || msg.type === "block.resynced") {
       const pane = this.panes.get(bid);
       if (pane) {
+        const cols = Number(msg.cols || msg.columns || 0);
+        const rows = Number(msg.rows || 0);
+        if (cols >= 2 && rows >= 1) {
+          pane.remoteCols = cols;
+          pane.remoteRows = rows;
+        }
         pane.hydrating = false;
         pane.hydrated = true;
         pane.dirty = true;
         if (pane.mounted) this.fitAllVisiblePanes();
       }
+      if (msg.truncated === true) {
+        this._toast("Scrollback trimmed to latest snapshot", "info");
+      }
+      if (msg.approximate_boundary === true) {
+        this._toast("Output raced snapshot — reconnect stream if lines duplicated", "info");
+      }
       this.failedBlocks.delete(bid);
       this._updatePaneHeaders();
     } else if (msg.type === "block.write_error") {
+      if (msg.code === "stream_closed" || msg.code === "write_queue_closed") {
+        this.failedBlocks.set(bid, sanitizeDisplayText(msg.message || msg.code, "Stream closed"));
+        this._updatePaneHeaders();
+      }
       this._toast(sanitizeDisplayText(msg.message || msg.code, "Terminal input rejected"), "warn");
     } else if (msg.type === "block.stream_error" || msg.type === "block.stream_closed") {
+      const pane = this.panes.get(bid);
+      if (pane) {
+        pane.hydrating = false;
+        pane.hydrated = false;
+      }
+      this._expirePasteModal(bid);
       this.failedBlocks.set(
         bid,
         sanitizeDisplayText(msg.message || msg.reason || msg.code, "Stream disconnected"),
@@ -894,6 +995,7 @@ export class RexRuneWorkspace {
     if (sid) {
       this._refreshSessionView(sid, gen).then(() => {
         if (gen !== this.connGen) return;
+        this._ensureActiveSelection();
         this._pruneOrphanPanes();
         this._renderAll();
         this._syncSubscriptions();
@@ -1333,12 +1435,20 @@ export class RexRuneWorkspace {
 
     const troubleMap = {
       connecting: ["info", "Connecting…"],
-      reconnecting: ["warn", "Reconnecting…"],
+      reconnecting: ["warn", this.connDetail || "Reconnecting…"],
+      idle_disconnected: ["warn", "Paused (inactivity)"],
+      disconnected: ["warn", "Disconnected"],
       auth_expired: ["crit", "Sign in required"],
       error: ["crit", "Offline"],
     };
     const trouble = troubleMap[this.connState] || null;
-    const showReconnect = (this.connState === "reconnecting" || this.connState === "error" || this.connState === "idle") && Boolean(this.selectedTargetId);
+    const showReconnect = (
+      this.connState === "reconnecting" ||
+      this.connState === "idle_disconnected" ||
+      this.connState === "disconnected" ||
+      this.connState === "error" ||
+      this.connState === "idle"
+    ) && Boolean(this.selectedTargetId);
 
     const tabNodes = wins.map((w, idx) => {
       const wid = getWindowId(w);
@@ -2745,8 +2855,29 @@ export class RexRuneWorkspace {
     if (!this.wasm) return;
     for (const pane of this.panes.values()) {
       if (!pane.mounted || !pane.renderer) continue;
+      // Preserve exact remote snapshot geometry while hydration bytes are replaying!
+      if (pane.hydrating) continue;
       const rect = pane.canvasWrap.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 20) continue;
+      const canResize = this._canResizeBlock(pane.blockId);
+      if (!canResize) {
+        // Foreign-owned panes must NEVER send resize RPCs; keep the owner's remote grid geometry.
+        const cols = pane.remoteCols >= 2 ? pane.remoteCols : pane.cols;
+        const rows = pane.remoteRows >= 1 ? pane.remoteRows : pane.rows;
+        try {
+          if (pane.cols !== cols || pane.rows !== rows) {
+            pane.cols = cols;
+            pane.rows = rows;
+            this.wasm.resize(pane.handle, cols, rows);
+          }
+          pane.renderer.resizeCanvas(rect.width, rect.height, cols, rows);
+        } catch {
+          this._fallbackPaneToCanvas2D(pane);
+          continue;
+        }
+        pane.dirty = true;
+        continue;
+      }
       let fit;
       try {
         fit = pane.renderer.fitToContainer(rect.width, rect.height);
@@ -2953,7 +3084,9 @@ export class RexRuneWorkspace {
         { id: "pane.copy_mode", label: "Vim Copy Mode", icon: "terminal", shortcut: "ctrl+shift+x", action: () => this._enterCopyMode(blockId) },
         { divider: true },
         { id: "pane.ports", label: "Listening Ports…", icon: "ports", action: () => this._openPortsModal(blockId, title) },
-        { id: "pane.resume", label: "Program Resume History…", icon: "undo", action: () => this._openResumeModal(blockId, title) },
+        ...(this.capabilities.programResume !== false
+          ? [{ id: "pane.resume", label: "Program Resume History…", icon: "undo", action: () => this._openResumeModal(blockId, title) }]
+          : []),
         { id: "pane.insert_path", label: "Insert Remote Path…", icon: "folder", action: () => this._openDirModal(blockId, "insert") },
         { id: "pane.cd_dir", label: "Go to Directory…", icon: "folder", action: () => this._openDirModal(blockId, "cd") },
         { divider: true },
@@ -3415,7 +3548,7 @@ export class RexRuneWorkspace {
       return false;
     }
     const curPane = this.panes.get(blockId);
-    if (!curPane || (expectedPane && curPane !== expectedPane) || !curPane.mounted || this._isCopyMode(curPane)) {
+    if (!curPane || (expectedPane && curPane !== expectedPane) || !curPane.mounted || curPane.hydrating || this._isCopyMode(curPane)) {
       return false;
     }
     return this._isBlockVisible(blockId);
@@ -3488,14 +3621,21 @@ export class RexRuneWorkspace {
     if (stripped || (this.settings.confirmPaste && needsPasteConfirm(text, stripped))) {
       const lines = text.split(/\r?\n/).length;
       const warnNote = stripped ? " Unsafe escape/control characters were removed." : "";
+      this._activePasteModalBlockId = blockId;
       this.modals.openConfirm({
         title: stripped ? "Confirm Sanitized Paste" : "Confirm Multiline Paste",
         message: `Paste ${text.length} characters across ${lines} lines into the active terminal?${warnNote}`,
         cancelLabel: "Cancel",
         confirmLabel: "Paste",
         danger: false,
-        onConfirm: send,
-        onClose: () => this.imeEl.focus({ preventScroll: true }),
+        onConfirm: () => {
+          this._activePasteModalBlockId = null;
+          send();
+        },
+        onClose: () => {
+          if (this._activePasteModalBlockId === blockId) this._activePasteModalBlockId = null;
+          this.imeEl.focus({ preventScroll: true });
+        },
       });
     } else {
       send();
@@ -3505,8 +3645,8 @@ export class RexRuneWorkspace {
   _sendPtyInput(blockId, data) {
     if (this.connState !== "connected" || !this.transport) return;
     const pane = this.panes.get(blockId);
-    // Refuse sending keyboard input to unmounted/minimized hidden panes (P1-07)!
-    if (!pane || !pane.mounted || this._isCopyMode(pane)) return;
+    // Refuse sending keyboard input to unmounted/minimized/hydrating panes (P1-07 / hydration gate)!
+    if (!pane || !pane.mounted || pane.hydrating || this._isCopyMode(pane)) return;
     if (this.wasm && this.wasm.viewportOffset(pane.handle) > 0) {
       this.wasm.scrollToBottom(pane.handle);
       pane.dirty = true;
@@ -3545,7 +3685,9 @@ export class RexRuneWorkspace {
       { category: "Pane", label: "Enter Vim Copy Mode", shortcut: "ctrl+shift+x", action: () => this._enterCopyMode() },
       { category: "Pane", label: "Find in Scrollback", shortcut: "ctrl+shift+f", action: () => this._openFindBar() },
       { category: "Pane", label: "Listening Ports…", action: () => this.focusedBlockId && this._openPortsModal(this.focusedBlockId, activeLabel) },
-      { category: "Pane", label: "Program Resume History…", action: () => this.focusedBlockId && this._openResumeModal(this.focusedBlockId, activeLabel) },
+      ...(this.capabilities.programResume !== false
+        ? [{ category: "Pane", label: "Program Resume History…", action: () => this.focusedBlockId && this._openResumeModal(this.focusedBlockId, activeLabel) }]
+        : []),
       { category: "Pane", label: "Insert Remote Path…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "insert") },
       { category: "Pane", label: "Go to Directory…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "cd") },
       { category: "View", label: "Toggle Sidebar", shortcut: "ctrl+shift+b", action: () => this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen }) },
@@ -3861,22 +4003,35 @@ export class RexRuneWorkspace {
 
   onDeactivate() {
     this.active = false;
-    this.ctxMenu.close();
+    this.closeModals();
+    if (document.activeElement === this.imeEl) this.imeEl.blur();
   }
 
   closeModals() {
-    if (this.ctxMenu.isOpen()) { this.ctxMenu.close(true); return true; }
-    if (this.palette.isOpen()) { this.palette.close(); return true; }
-    if (this.modals.isOpen()) { this.modals.close(); return true; }
-    return false;
+    let closed = false;
+    if (this.ctxMenu.isOpen()) { this.ctxMenu.close(true); closed = true; }
+    if (this.palette.isOpen()) { this.palette.close(); closed = true; }
+    if (this.modals.isOpen()) { this.modals.close(); closed = true; }
+    this._activePasteModalBlockId = null;
+    return closed;
   }
 
   refreshThemeAndFit() {
     this._applySettingsToDom();
   }
 
-  getAttentionSummary() {
-    return this.activity.globalSummary(this._allWindowSummaries(), this.activeWindowId);
+  getThemeId() {
+    return this.settings?.themeId || "midnight";
+  }
+
+  setThemeId(themeId) {
+    if (themeId && themeId !== this.settings?.themeId) {
+      this._updateSettings({ themeId });
+    }
+  }
+
+  getAttentionSummary({ includeActive = false } = {}) {
+    return this.activity.globalSummary(this._allWindowSummaries(), includeActive ? null : this.activeWindowId);
   }
 
   dispose() {
