@@ -588,8 +588,35 @@
   background: var(--rr-bg);
 }
 
+.rr-pane-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.rr-pane-viewport.is-pannable {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rr-border) transparent;
+}
+.rr-pane-viewport.is-pannable ~ .rr-copy-chip { bottom: 20px; right: 20px; }
+.rr-pane-viewport.is-pannable ~ .rr-link-tip { bottom: 20px; }
+.rr-pane-viewport.is-pannable ~ .rr-find-bar { right: 20px; }
+
+.rr-pane-spacer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 100%;
+  min-height: 100%;
+}
+
 .rr-pane-canvas {
   display: block;
+  position: sticky;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   cursor: text;

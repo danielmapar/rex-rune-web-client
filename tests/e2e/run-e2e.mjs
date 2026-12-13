@@ -1100,6 +1100,396 @@ try {
     await mobilePage.close();
   });
 
+  await runStep("11. Non-fullscreen foreign-owned viewport pan, TUI auto-follow, SGR/CopyMode/Canvas2D/DPR, axe & Take Control", async () => {
+    const panPage = await browser.newPage({ viewport: { width: 1200, height: 500 } });
+    const panErrors = [];
+    panPage.on("pageerror", (err) => panErrors.push(err.message));
+    panPage.on("console", (msg) => {
+      if (msg.type() === "error") panErrors.push(msg.text());
+    });
+    await panPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
+    await panPage.waitForSelector(".rr-pane-canvas");
+
+    // 1) Vertical-only overflow (50x46) across a wide->narrow browser shrink MUST NOT spawn a phantom horizontal scrollbar.
+    await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const sid = app.activeSessionId;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      // Set foreign owner on mock server & view so real Take Control RPC works later.
+      const mockSess = app.transport.sessionsByTarget.get(app.transport.activeTarget).find((s) => s.session_id === sid);
+      const found = app.transport._findBlockInSession(mockSess, bid);
+      found.block.owner = "client:foreign-fullscreen";
+      const viewBlk = app.views.get(sid).windows[0].layers[0].blocks.find((b) => b.block_id === bid);
+      viewBlk.owner = "client:foreign-fullscreen";
+      app._updatePaneHeaders();
+      app._handleBlockLifecycle({ type: "block.geometry", block_id: bid, cols: 50, rows: 46 });
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?25h\x1b[2J\x1b[3;1H$ top-prompt"));
+    });
+    await panPage.setViewportSize({ width: 820, height: 500 });
+    await panPage.waitForTimeout(80);
+    const shrinkAndVisibleShell = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const vp = pane.viewportEl;
+      const cRect = pane.canvas.getBoundingClientRect();
+      const topAtOpen = vp.scrollTop;
+      app.fitAllVisiblePanes();
+      const topAfterRefit = vp.scrollTop;
+
+      // Move visible cursor to row 42 -> must follow downward; then clear to row 0 -> must follow upward!
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[43;1H$ bottom-prompt"));
+      const topAtBottomCursor = vp.scrollTop;
+      const maxY = vp.scrollHeight - vp.clientHeight;
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[2J\x1b[1;1H$ cleared-prompt"));
+      const topAfterClear = vp.scrollTop;
+
+      return {
+        vertOnlyMaxX: vp.scrollWidth - vp.clientWidth,
+        vertOnlyMaxY: maxY,
+        canvasHeightMatchesClient: Math.abs(cRect.height - vp.clientHeight) <= 1.5,
+        topAtOpen,
+        topAfterRefit,
+        topAtBottomCursor,
+        topAfterClear,
+      };
+    });
+    assert.equal(shrinkAndVisibleShell.vertOnlyMaxX, 0, `Shrunk vertical-only pane must not create phantom horiz scrollbar (got ${shrinkAndVisibleShell.vertOnlyMaxX})`);
+    assert.ok(shrinkAndVisibleShell.vertOnlyMaxY > 100, "Vertical-only pane must pan vertically");
+    assert.equal(shrinkAndVisibleShell.canvasHeightMatchesClient, true, "Canvas height must match viewport clientHeight after shrink");
+    assert.equal(shrinkAndVisibleShell.topAtOpen, 0, "Visible-cursor shell at row 2 must open at scrollTop=0 (not blank bottom)");
+    assert.equal(shrinkAndVisibleShell.topAfterRefit, 0, "Refit must keep row-2 shell prompt at scrollTop=0");
+    assert.ok(shrinkAndVisibleShell.topAtBottomCursor >= shrinkAndVisibleShell.vertOnlyMaxY - 4, "Visible cursor reaching row 42 must auto-follow to bottom");
+    assert.equal(shrinkAndVisibleShell.topAfterClear, 0, "Clearing screen back to row 0 must auto-follow upward to scrollTop=0");
+
+    // 2) Fullscreen foreign TUI (220x46, hidden cursor) via REAL _handlePtyOutput (no manual snapBottom call!)
+    await panPage.setViewportSize({ width: 920, height: 500 });
+    await panPage.waitForTimeout(80);
+    const tuiInit = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      app._handleBlockLifecycle({ type: "block.geometry", block_id: bid, cols: 220, rows: 46 });
+      app._handlePtyOutput(
+        bid,
+        new TextEncoder().encode("\x1b[?25l\x1b[2J\x1b[1;1HTOP_HEADER\x1b[46;1HCHAT_INPUT_BAR \x1b]8;;https://example.com/bottom\x07BOTTOM_LINK\x1b]8;;\x07"),
+      );
+      const vp = pane.viewportEl;
+      const maxY = vp.scrollHeight - vp.clientHeight;
+      const maxX = vp.scrollWidth - vp.clientWidth;
+      // Sample automatic bottom snap BEFORE any manual scroll manipulation!
+      const autoSnappedTop = vp.scrollTop;
+      const autoSnappedPanY = pane.renderer.panY;
+
+      // Test native-scroll vs streaming output race (scrollTop moved directly BEFORE async scroll event!)
+      vp.scrollTop = 0;
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[45;1HSTREAM_TICK"));
+      const scrollAfterRace = vp.scrollTop;
+      const followAfterRace = pane.panFollowBottom;
+
+      // Scroll back to bottom via native scroll event
+      vp.scrollTop = maxY;
+      vp.dispatchEvent(new Event("scroll"));
+
+      const cRect = pane.canvas.getBoundingClientRect();
+      const pad = pane.renderer.paddingPx ?? 8;
+      const cw = pane.renderer.cellCssW;
+      const ch = pane.renderer.cellCssH;
+      // Screen coords of "CHAT_INPUT" (row 45, col 0..9) and "BOTTOM_LINK" (row 45, col 15..25)
+      const row45Y = cRect.top + (pad + 45 * ch + ch * 0.5) - pane.renderer.panY;
+      const linkX = cRect.left + (pad + 17 * cw) - pane.renderer.panX;
+      const selStartX = cRect.left + (pad + 0.2 * cw) - pane.renderer.panX;
+      const selEndX = cRect.left + (pad + 10 * cw) - pane.renderer.panX;
+
+      return {
+        isPannable: vp.classList.contains("is-pannable"),
+        maxX,
+        maxY,
+        autoSnappedTop,
+        autoSnappedPanY,
+        scrollAfterRace,
+        followAfterRace,
+        followRestoredByScrollEvent: pane.panFollowBottom,
+        row45Y,
+        linkX,
+        selStartX,
+        selEndX,
+        canvasTop: cRect.top,
+        canvasLeft: cRect.left,
+      };
+    });
+    assert.equal(tuiInit.isPannable, true, "Oversized foreign pane must activate .is-pannable");
+    assert.ok(tuiInit.maxX > 100 && tuiInit.maxY > 100, `Expected 2D pan extents, got ${tuiInit.maxX}x${tuiInit.maxY}`);
+    assert.ok(tuiInit.autoSnappedTop >= tuiInit.maxY - 4, `Hidden-cursor TUI must auto-snap scrollTop to bottom (${tuiInit.autoSnappedTop} vs ${tuiInit.maxY})`);
+    assert.ok(tuiInit.autoSnappedPanY >= tuiInit.maxY - 4, "Hidden-cursor TUI must auto-snap renderer panY to bottom via real _handlePtyOutput");
+    assert.equal(tuiInit.scrollAfterRace, 0, "Native scroll before async scroll event must NOT be yanked back by streaming output");
+    assert.equal(tuiInit.followAfterRace, false, "Native scroll race must disable panFollowBottom immediately");
+    assert.equal(tuiInit.followRestoredByScrollEvent, true, "Native scroll event to bottom must restore panFollowBottom");
+
+    // 3) Real mouse hover on OSC 8 link at row 45 -> pan up hides stale tooltip -> pan back down -> real drag-selection
+    await panPage.mouse.move(tuiInit.linkX, tuiInit.row45Y);
+    const linkTipVisible = await panPage.evaluate(() => {
+      const tip = document.querySelector(".rr-pane .rr-link-tip");
+      return tip && !tip.hidden ? tip.textContent : "";
+    });
+    assert.ok(linkTipVisible.includes("https://example.com/bottom"), `Expected bottom OSC 8 link tip while panned, got "${linkTipVisible}"`);
+
+    const wheelChecks = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      const vp = pane.viewportEl;
+      const maxY = vp.scrollHeight - vp.clientHeight;
+      pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: -220, deltaMode: 0, cancelable: true, bubbles: true }));
+      const tipHiddenAfterPan = pane.linkTipEl.hidden;
+      const scrollAfterUp = vp.scrollTop;
+      const followPausedAfterUp = pane.panFollowBottom;
+      pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 600, deltaMode: 0, cancelable: true, bubbles: true }));
+      return {
+        tipHiddenAfterPan,
+        scrollAfterUp,
+        followPausedAfterUp,
+        scrollAfterDown: vp.scrollTop,
+        followRestoredAfterDown: pane.panFollowBottom,
+        maxY,
+      };
+    });
+    assert.equal(wheelChecks.tipHiddenAfterPan, true, "Panning must immediately hide stale OSC 8 tooltip");
+    assert.ok(wheelChecks.scrollAfterUp < wheelChecks.maxY - 50, "Wheel UP must pan upward");
+    assert.equal(wheelChecks.followPausedAfterUp, false, "Wheel UP must pause bottom auto-follow");
+    assert.ok(Math.abs(wheelChecks.scrollAfterDown - wheelChecks.maxY) <= 4, "Wheel DOWN must return to bottom");
+    assert.equal(wheelChecks.followRestoredAfterDown, true, "Wheel DOWN to bottom must restore auto-follow");
+
+    // Real Chromium mouse drag-selection on bottom panned row 45
+    await panPage.mouse.move(tuiInit.selStartX, tuiInit.row45Y);
+    await panPage.mouse.down();
+    await panPage.mouse.move(tuiInit.selEndX, tuiInit.row45Y);
+    await panPage.mouse.up();
+    const draggedText = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      const sel = app.wasm.selectedText(pane.handle);
+      app.wasm.clearSelection(pane.handle);
+      return sel;
+    });
+    assert.ok(draggedText.includes("CHAT_INPUT"), `Real mouse drag-select while panned must capture bottom text, got "${draggedText}"`);
+
+    // 4) SGR mouse tracking while panned to top: mouse motion/click MUST NOT snap viewport to bottom,
+    //    AND pure horizontal wheel at scrollLeft=0 MUST NOT emit SGR wheel-down or scroll WASM history!
+    await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?1003h\x1b[?1006h"));
+      pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: -2000, deltaMode: 0, cancelable: true, bubbles: true }));
+      window.__sgrCaptured = [];
+      window.__origSendInput = app.transport.sendInput.bind(app.transport);
+      app.transport.sendInput = (b, d) => {
+        window.__sgrCaptured.push(d);
+        return window.__origSendInput(b, d);
+      };
+    });
+    await panPage.mouse.move(tuiInit.canvasLeft + 24, tuiInit.canvasTop + 20);
+    await panPage.mouse.down();
+    await panPage.mouse.up();
+    const sgrCheck = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const vp = pane.viewportEl;
+      const topAfterClick = vp.scrollTop;
+      const sentBeforeHoriz = [...window.__sgrCaptured];
+      window.__sgrCaptured = [];
+      pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaX: -60, deltaY: 0, deltaMode: 0, cancelable: true, bubbles: true }));
+      const sentOnHorizEdge = [...window.__sgrCaptured];
+      const wasmOffAfterHoriz = app.wasm.viewportOffset(pane.handle);
+      app.transport.sendInput = window.__origSendInput;
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?1003l\x1b[?1006l"));
+      return { topAfterClick, sentBeforeHoriz, sentOnHorizEdge, wasmOffAfterHoriz };
+    });
+    assert.equal(sgrCheck.topAfterClick, 0, "SGR mouse move/click while panned to top must NOT snap viewport to bottom");
+    const sgrPress = sgrCheck.sentBeforeHoriz.find((s) => /^\x1b\[<0;\d+;\d+M$/.test(s));
+    const sgrRelease = sgrCheck.sentBeforeHoriz.find((s) => /^\x1b\[<0;\d+;\d+m$/.test(s));
+    assert.ok(sgrPress && sgrRelease, `Expected SGR press+release, got ${JSON.stringify(sgrCheck.sentBeforeHoriz)}`);
+    assert.equal(sgrPress.slice(0, -1), sgrRelease.slice(0, -1), `Stationary SGR click must land on same cell (${sgrPress} vs ${sgrRelease})`);
+    assert.deepEqual(sgrCheck.sentOnHorizEdge, [], `Horizontal wheel at scrollLeft=0 must NOT emit SGR vertical wheel, got ${JSON.stringify(sgrCheck.sentOnHorizEdge)}`);
+    assert.equal(sgrCheck.wasmOffAfterHoriz, 0, "Horizontal wheel at scrollLeft=0 must NOT scroll WASM history");
+
+    // 5) Keyboard typing while scrolled up snaps cleanly back to bottom
+    await panPage.keyboard.type("a");
+    const scrollAfterType = await panPage.evaluate(() => {
+      const pane = window.__rexRuneApp.panes.get(window.__rexRuneApp.focusedBlockId);
+      const vp = pane.viewportEl;
+      return { top: vp.scrollTop, maxY: vp.scrollHeight - vp.clientHeight };
+    });
+    assert.ok(Math.abs(scrollAfterType.top - scrollAfterType.maxY) <= 4, "Typing into scrolled-up foreign TUI must reveal bottom immediately");
+
+    // 6) Bottom-following TUI MUST survive same-tab _renderStage() AND tab switch away/back without losing bottom follow (R2-P1-1 / F-2-1)!
+    const bottomStageCheck = await panPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const vp = pane.viewportEl;
+      // Two back-to-back _renderStage calls before fitAllVisiblePanes microtask (R2-P2-1)
+      app._renderStage();
+      app._renderStage();
+      await Promise.resolve();
+      await Promise.resolve();
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[46;1HAFTER_STAGE_RERENDER"));
+      return {
+        topAfterStage: vp.scrollTop,
+        maxY: vp.scrollHeight - vp.clientHeight,
+        followAfterStage: pane.panFollowBottom,
+      };
+    });
+    assert.ok(bottomStageCheck.topAfterStage >= bottomStageCheck.maxY - 4, `Same-tab _renderStage must keep bottom-following TUI at bottom (${bottomStageCheck.topAfterStage} vs ${bottomStageCheck.maxY})`);
+    assert.equal(bottomStageCheck.followAfterStage, true, "Same-tab _renderStage must preserve panFollowBottom=true");
+
+    await panPage.locator(".rr-tab .rr-tab-main").nth(1).click();
+    await panPage.waitForTimeout(60);
+    await panPage.locator(".rr-tab .rr-tab-main").nth(0).click();
+    await panPage.waitForTimeout(80);
+    const bottomTabSwitchCheck = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const vp = pane.viewportEl;
+      app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[46;1HAFTER_TAB_RETURN"));
+      return {
+        topAfterTabReturn: vp.scrollTop,
+        maxY: vp.scrollHeight - vp.clientHeight,
+        followAfterTabReturn: pane.panFollowBottom,
+      };
+    });
+    assert.ok(bottomTabSwitchCheck.topAfterTabReturn >= bottomTabSwitchCheck.maxY - 4, `Returning to bottom-following TUI tab must stay at bottom (${bottomTabSwitchCheck.topAfterTabReturn} vs ${bottomTabSwitchCheck.maxY})`);
+    assert.equal(bottomTabSwitchCheck.followAfterTabReturn, true, "Returning to bottom-following TUI tab must keep panFollowBottom=true");
+
+    // 7) Copy Mode `gg` cursor reveal via REAL keyboard events + resize stability
+    await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      app._enterCopyMode(app.focusedBlockId);
+    });
+    await panPage.keyboard.press("g");
+    await panPage.keyboard.press("g");
+    const copyModeCheck = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      const vp = pane.viewportEl;
+      const topAfterGG = vp.scrollTop;
+      app.fitAllVisiblePanes();
+      const topAfterResize = vp.scrollTop;
+      return { topAfterGG, topAfterResize };
+    });
+    await panPage.keyboard.press("Escape");
+    assert.equal(copyModeCheck.topAfterGG, 0, "Real Copy Mode `gg` keypresses must reveal top row");
+    assert.equal(copyModeCheck.topAfterResize, 0, "Refit in Copy Mode at row 0 must NOT yank back to bottom");
+
+    // 8) Tab switch preserves manual mid-scroll pan + Canvas2D fallback preserves mid-scroll pan + DPR sync
+    const midScrollBeforeSwitch = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      const vp = pane.viewportEl;
+      const maxY = vp.scrollHeight - vp.clientHeight;
+      const mid = Math.round(maxY * 0.45);
+      pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: mid, deltaMode: 0, cancelable: true, bubbles: true }));
+      return vp.scrollTop;
+    });
+    await panPage.locator(".rr-tab .rr-tab-main").nth(1).click();
+    await panPage.waitForTimeout(60);
+    await panPage.locator(".rr-tab .rr-tab-main").nth(0).click();
+    await panPage.waitForTimeout(80);
+    const tabSwitchAndCanvas2D = await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      const vp = pane.viewportEl;
+      const restoredTop = vp.scrollTop;
+
+      // Canvas2D fallback while mid-scrolled (panFollowBottom === false) MUST retain mid-scroll panY
+      app._fallbackPaneToCanvas2D(pane);
+      const canvas2dPanY = pane.renderer.panY;
+      const canvas2dHit = pane.renderer.pointToCell(20, 20);
+
+      // DPR change refreshes spacer metrics on the very first fit pass
+      const origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+      app.fitAllVisiblePanes();
+      const gridAt2x = pane.renderer.getGridCssSize(pane.cols, pane.rows);
+      const spacerHAt2x = vp.scrollHeight;
+      if (origDpr) Object.defineProperty(window, "devicePixelRatio", origDpr);
+      else delete window.devicePixelRatio;
+      app.fitAllVisiblePanes();
+
+      return {
+        restoredTop,
+        canvas2dPanY,
+        canvas2dHit,
+        dprSyncedFirstPass: Math.abs(spacerHAt2x - gridAt2x.height) <= 2,
+      };
+    });
+    assert.ok(Math.abs(tabSwitchAndCanvas2D.restoredTop - midScrollBeforeSwitch) <= 6, `Tab switch must preserve manual pan (${tabSwitchAndCanvas2D.restoredTop} vs ${midScrollBeforeSwitch})`);
+    assert.ok(Math.abs(tabSwitchAndCanvas2D.canvas2dPanY - midScrollBeforeSwitch) <= 6, `Canvas2D fallback must preserve mid-scroll panY (${tabSwitchAndCanvas2D.canvas2dPanY} vs ${midScrollBeforeSwitch})`);
+    assert.ok(tabSwitchAndCanvas2D.canvas2dHit.row >= 5, `Canvas2D hit-test while mid-scrolled must include panY, got row ${tabSwitchAndCanvas2D.canvas2dHit.row}`);
+    assert.equal(tabSwitchAndCanvas2D.dprSyncedFirstPass, true, "DPR change must update spacer height on the very first fit pass");
+
+    // 9) axe-core accessibility check while .is-pannable is active
+    await panPage.addScriptTag({ url: `http://127.0.0.1:${port}/__e2e__/axe.min.js` });
+    const panAxe = await panPage.evaluate(async () => {
+      const res = await window.axe.run(document.body);
+      return res.violations.filter((v) => v.impact === "critical" || v.impact === "serious").map((v) => `${v.id}: ${v.help}`);
+    });
+    assert.deepEqual(panAxe, [], `axe-core violations while pannable: ${panAxe.join("; ")}`);
+
+    // 10) Click the REAL "Take control" button -> real session.own_block + session.view + block.method(resize) convergence!
+    const takeBtn = panPage.locator(".rr-pane-header .rr-btn.warn", { hasText: "Take control" });
+    await takeBtn.waitFor({ state: "visible", timeout: 5000 });
+    await takeBtn.click();
+    await takeBtn.waitFor({ state: "hidden", timeout: 5000 });
+
+    const afterTake = await panPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const vp = pane.viewportEl;
+      const isPannable = vp.classList.contains("is-pannable");
+      const rows = pane.rows;
+      const panY = pane.renderer.panY;
+
+      // Verify late stale blockResize RPC resolution cannot clobber newer foreign geometry (S4-07 / S1-P2-3)!
+      let resolveStaleResize;
+      const origRpc = app._rpc.bind(app);
+      app._rpc = (req) => {
+        if (req.method === "block.method" && req.payload?.method === "resize") {
+          return new Promise((r) => { resolveStaleResize = () => r({}); });
+        }
+        return origRpc(req);
+      };
+      app.fitAllVisiblePanes(true);
+      const viewBlk = app.views.get(app.activeSessionId).windows[0].layers[0].blocks.find((b) => b.block_id === bid);
+      viewBlk.owner = "client:foreign-again";
+      app._handleBlockLifecycle({ type: "block.apc", block_id: bid, sub_gen: app.subGens.get(bid), apc: { type: "resize", cols: 220, rows: 46 } });
+      resolveStaleResize?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      app._rpc = origRpc;
+      app.fitAllVisiblePanes();
+
+      return {
+        isPannable,
+        rows,
+        panY,
+        remoteAfterStaleAck: { cols: pane.remoteCols, rows: pane.remoteRows },
+        paneRowsAfterStaleAck: pane.rows,
+      };
+    });
+    assert.equal(afterTake.isPannable, false, "Clicking Take control must remove .is-pannable and refit to browser window");
+    assert.ok(afterTake.rows < 35, `Expected refitted rows < 35 in 500px window, got ${afterTake.rows}`);
+    assert.equal(afterTake.panY, 0, "Taking control must reset panY to 0");
+    assert.deepEqual(afterTake.remoteAfterStaleAck, { cols: 220, rows: 46 }, "Late stale blockResize ack must NOT clobber newer foreign geometry");
+    assert.equal(afterTake.paneRowsAfterStaleAck, 46, "Pane rows must stay 46 after late stale ack");
+    assert.deepEqual(panErrors, [], `Pan E2E errors: ${panErrors.join("; ")}`);
+    await panPage.close();
+  });
+
   console.log(`\nALL ${results.length} E2E SUITES PASSED.`);
 } finally {
   await browser.close();

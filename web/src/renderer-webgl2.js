@@ -267,6 +267,8 @@ export class WebGL2TerminalRenderer {
     this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     this.cols = 80;
     this.rows = 24;
+    this.panX = 0;
+    this.panY = 0;
     this.vboCapacityBytes = 0;
     this._needsRepaint = true;
 
@@ -359,9 +361,7 @@ export class WebGL2TerminalRenderer {
     if (fontChanged) {
       this._rebuildMetricsAndAtlas();
     } else {
-      const gl = this.gl;
-      gl.useProgram(this.program);
-      gl.uniform2f(this.u.originPx, Math.round(this.paddingPx * this.dpr), Math.round(this.paddingPx * this.dpr));
+      this._uploadOrigin();
     }
     this._needsRepaint = true;
     return true;
@@ -486,6 +486,7 @@ export class WebGL2TerminalRenderer {
     gl.uniform2f(this.u.cellPx, cellW, cellH);
     gl.uniform2f(this.u.atlasCells, atlasCols, atlasRows);
     gl.uniform1f(this.u.dpr, this.dpr);
+    this._uploadOrigin();
     this._needsRepaint = true;
   }
 
@@ -544,12 +545,54 @@ export class WebGL2TerminalRenderer {
     return { slot, wrapped, overflowed: false };
   }
 
-  /** Refreshes DPR metrics FIRST, then computes core-bounded cols/rows and resizes backing store. */
-  fitToContainer(cssWidth, cssHeight) {
+  _uploadOrigin() {
+    if (!this.gl || !this.program) return;
+    const gl = this.gl;
+    gl.useProgram(this.program);
+    gl.uniform2f(
+      this.u.originPx,
+      Math.round((this.paddingPx - this.panX) * this.dpr),
+      Math.round((this.paddingPx - this.panY) * this.dpr),
+    );
+  }
+
+  /** Refreshes DPR metrics & glyph atlas if devicePixelRatio changed since last render. */
+  syncDpr() {
     const nextDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     if (Math.abs(nextDpr - this.dpr) > 0.01) {
       this._rebuildMetricsAndAtlas();
+      return true;
     }
+    return false;
+  }
+
+  /** Total CSS pixel footprint of a terminal grid (used for foreign-owner viewport panning). */
+  getGridCssSize(cols = this.cols, rows = this.rows) {
+    const c = Math.max(1, Math.min(1000, Number(cols) || this.cols));
+    const r = Math.max(1, Math.min(500, Number(rows) || this.rows));
+    return {
+      width: Math.ceil(c * this.cellCssW + this.paddingPx * 2),
+      height: Math.ceil(r * this.cellCssH + this.paddingPx * 2),
+    };
+  }
+
+  /** Updates the GPU-side pan offset in CSS pixels with zero buffer or texture reallocation. */
+  setPanOffset(panX, panY) {
+    const nx = Math.max(0, Number(panX) || 0);
+    const ny = Math.max(0, Number(panY) || 0);
+    if (Math.abs(nx - this.panX) < 0.25 && Math.abs(ny - this.panY) < 0.25) return false;
+    this.panX = nx;
+    this.panY = ny;
+    this._uploadOrigin();
+    this._needsRepaint = true;
+    return true;
+  }
+
+  /** Refreshes DPR metrics FIRST, then computes core-bounded cols/rows and resizes backing store. */
+  fitToContainer(cssWidth, cssHeight) {
+    this.syncDpr();
+    this.panX = 0;
+    this.panY = 0;
     const pad = this.paddingPx;
     const availW = Math.max(32, cssWidth - pad * 2);
     const availH = Math.max(24, cssHeight - pad * 2);
@@ -560,10 +603,7 @@ export class WebGL2TerminalRenderer {
   }
 
   resizeCanvas(cssWidth, cssHeight, cols, rows) {
-    const nextDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
-    if (Math.abs(nextDpr - this.dpr) > 0.01) {
-      this._rebuildMetricsAndAtlas();
-    }
+    this.syncDpr();
     this.cols = Math.max(1, Math.min(1000, cols));
     this.rows = Math.max(1, Math.min(500, rows));
     const physW = Math.max(1, Math.round(cssWidth * this.dpr));
@@ -578,14 +618,18 @@ export class WebGL2TerminalRenderer {
     gl.useProgram(this.program);
     gl.uniform2f(this.u.viewportPx, physW, physH);
     gl.uniform2ui(this.u.grid, this.cols, this.rows);
-    gl.uniform2f(this.u.originPx, Math.round(this.paddingPx * this.dpr), Math.round(this.paddingPx * this.dpr));
+    gl.uniform2f(
+      this.u.originPx,
+      Math.round((this.paddingPx - this.panX) * this.dpr),
+      Math.round((this.paddingPx - this.panY) * this.dpr),
+    );
     gl.uniform1f(this.u.dpr, this.dpr);
     this._needsRepaint = true;
   }
 
   pointToCell(offsetX, offsetY) {
-    const col = Math.max(0, Math.min(this.cols - 1, Math.floor((offsetX - this.paddingPx) / this.cellCssW)));
-    const row = Math.max(0, Math.min(this.rows - 1, Math.floor((offsetY - this.paddingPx) / this.cellCssH)));
+    const col = Math.max(0, Math.min(this.cols - 1, Math.floor((offsetX + this.panX - this.paddingPx) / this.cellCssW)));
+    const row = Math.max(0, Math.min(this.rows - 1, Math.floor((offsetY + this.panY - this.paddingPx) / this.cellCssH)));
     return { row, col };
   }
 

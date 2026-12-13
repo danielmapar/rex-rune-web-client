@@ -927,6 +927,11 @@ export class MockRexTransport {
         if (payload.mode !== undefined && !["request", "take"].includes(payload.mode)) {
           throw this._rpcError("bad_request", "session.own_block mode must be 'request' or 'take'");
         }
+        for (const bid of payload.block_ids) {
+          const found = this._findBlockInSession(s, bid);
+          if (found) found.block.owner = this.clientId;
+        }
+        s.revision = ++this.rev;
         return {};
       }
       case "session.disown_block":

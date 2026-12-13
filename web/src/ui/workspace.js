@@ -19,6 +19,7 @@ import {
   EV_TITLE,
   MODE_APP_CURSOR,
   MODE_BRACKETED_PASTE,
+  MODE_CURSOR_VISIBLE,
   MODE_MOUSE_ANY,
   MODE_MOUSE_BUTTON,
   MODE_MOUSE_SGR,
@@ -218,6 +219,7 @@ export class RexRuneWorkspace {
     this.failedBlocks = new Map();
     this.rafId = 0;
     this._chromeRaf = 0;
+    this._resizeRaf = 0;
     this.reconnectTimer = 0;
     this.reconnectAttempt = 0;
     this.resizeObserver = null;
@@ -321,14 +323,21 @@ export class RexRuneWorkspace {
         this._navigateHistory(1);
       }
     };
+    this._scheduleFit = () => {
+      if (!this.active || this.disposed || this._resizeRaf) return;
+      this._resizeRaf = requestAnimationFrame(() => {
+        this._resizeRaf = 0;
+        if (this.active && !this.disposed) this.fitAllVisiblePanes();
+      });
+    };
     window.addEventListener("keydown", this._onKeyDown, true);
     window.addEventListener("mouseup", this._onMouseUp);
+    window.addEventListener("resize", this._scheduleFit);
 
     if (typeof ResizeObserver === "function") {
-      this.resizeObserver = new ResizeObserver(() => {
-        if (this.active) this.fitAllVisiblePanes();
-      });
+      this.resizeObserver = new ResizeObserver(this._scheduleFit);
       this.resizeObserver.observe(this.stageEl);
+      this.resizeObserver.observe(this.rootEl);
     }
   }
 
@@ -590,24 +599,238 @@ export class RexRuneWorkspace {
     }
   }
 
-  _applyRemoteGeometry(pane, cols, rows) {
-    if (!pane || !this.wasm || !(cols >= 2) || !(rows >= 1)) return;
-    pane.remoteCols = cols;
-    pane.remoteRows = rows;
-    if (pane.cols !== cols || pane.rows !== rows) {
-      this.wasm.resize(pane.handle, cols, rows);
-      pane.cols = cols;
-      pane.rows = rows;
+  _setViewportScroll(pane, left, top) {
+    const vp = pane?.viewportEl;
+    if (!vp) return;
+    const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    const maxY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    const nextL = Math.max(0, Math.min(maxX, Math.round(left)));
+    const nextT = Math.max(0, Math.min(maxY, Math.round(top)));
+    if (vp.scrollLeft !== nextL) vp.scrollLeft = nextL;
+    if (vp.scrollTop !== nextT) {
+      pane._progScrollTop = nextT;
+      vp.scrollTop = nextT;
     }
-    if (pane.mounted && pane.renderer) {
-      const rect = pane.canvasWrap.getBoundingClientRect();
-      if (rect.width >= 20 && rect.height >= 20) {
-        try {
-          pane.renderer.resizeCanvas(rect.width, rect.height, cols, rows);
-        } catch {
-          this._fallbackPaneToCanvas2D(pane);
+    pane._lastScrollTop = vp.scrollTop;
+    pane.savedPanX = vp.scrollLeft;
+    pane.savedPanY = vp.scrollTop;
+    if (pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop)) {
+      if (pane.linkTipEl && !pane.linkTipEl.hidden) pane.linkTipEl.hidden = true;
+      pane.dirty = true;
+    }
+  }
+
+  _followForeignPaneCursor(pane, { revealCursor = false, snapBottom = false } = {}) {
+    if (!pane || !pane.mounted || !pane.renderer || !this.wasm) return;
+    if (!pane.panOverflowY && !pane.panOverflowX) return;
+    const vp = pane.viewportEl;
+    if (!vp) return;
+    const maxY = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+    if (maxY <= 0 && maxX <= 0) return;
+
+    const ch = pane.renderer.cellCssH || 16;
+    const cw = pane.renderer.cellCssW || 8;
+    const tol = Math.max(24, ch * 1.5);
+
+    // Reconcile native scrollbar/touch movement that occurred before the async `scroll` event fired.
+    if (Math.abs(vp.scrollTop - pane._lastScrollTop) >= 1) {
+      pane._progScrollTop = -1;
+      pane._lastScrollTop = vp.scrollTop;
+      pane.savedPanY = vp.scrollTop;
+      pane.savedPanX = vp.scrollLeft;
+      pane.panFollowBottom = maxY <= 0 || (maxY - vp.scrollTop) <= tol;
+    }
+
+    const cm = this.wasm.cursorAndModes(pane.handle);
+    const copyMode = Boolean(cm.copyModeActive);
+    const cursorVisible = copyMode || (cm.modes & MODE_CURSOR_VISIBLE) !== 0;
+    const pad = pane.renderer.paddingPx ?? 8;
+    const cursorXMoved = cm.x !== pane._lastCursorX;
+    pane._lastCursorX = cm.x;
+
+    let targetY = vp.scrollTop;
+    let targetX = vp.scrollLeft;
+
+    if (copyMode) {
+      if (maxY > 0 && revealCursor) {
+        const cursorTop = pad + cm.y * ch;
+        const cursorBottom = pad + (cm.y + 2) * ch;
+        if (cursorBottom > vp.scrollTop + vp.clientHeight) {
+          targetY = Math.min(maxY, cursorBottom - vp.clientHeight);
+        } else if (cursorTop < vp.scrollTop) {
+          targetY = Math.max(0, cursorTop - pad);
         }
       }
+      if (maxX > 0 && revealCursor) {
+        const cursorLeft = pad + cm.x * cw;
+        const cursorRight = pad + (cm.x + 2) * cw;
+        if (cursorRight > vp.scrollLeft + vp.clientWidth) {
+          targetX = Math.min(maxX, cursorRight - vp.clientWidth);
+        } else if (cursorLeft < vp.scrollLeft) {
+          targetX = Math.max(0, cursorLeft - pad);
+        }
+      }
+      pane.panFollowBottom = maxY <= 0 || (maxY - targetY) <= tol;
+    } else {
+      if (maxY > 0 && (snapBottom || pane.panFollowBottom || revealCursor)) {
+        if (snapBottom || (!cursorVisible && (pane.panFollowBottom || revealCursor))) {
+          // Full-screen TUI apps often hide the VT cursor while drawing their bottom prompt bar;
+          // keep the bottom of the remote screen visible while auto-following or typing.
+          targetY = maxY;
+        } else if (cursorVisible) {
+          const cursorTop = pad + cm.y * ch;
+          const cursorBottom = pad + (cm.y + 2) * ch;
+          if (pane.panFollowBottom && cm.y >= Math.max(0, pane.rows - 6) && cursorTop >= maxY) {
+            targetY = maxY;
+          } else if (cursorBottom > vp.scrollTop + vp.clientHeight) {
+            targetY = Math.min(maxY, cursorBottom - vp.clientHeight);
+          } else if (cursorTop < vp.scrollTop) {
+            targetY = Math.max(0, cursorTop - pad);
+          }
+        }
+      }
+
+      if (maxX > 0 && cursorVisible && (revealCursor || (pane.panFollowBottom && cursorXMoved))) {
+        const cursorLeft = pad + cm.x * cw;
+        const cursorRight = pad + (cm.x + 2) * cw;
+        if (cursorRight > vp.scrollLeft + vp.clientWidth) {
+          targetX = Math.min(maxX, cursorRight - vp.clientWidth);
+        } else if (cursorLeft < vp.scrollLeft) {
+          targetX = Math.max(0, cursorLeft - pad);
+        }
+      }
+    }
+
+    if (Math.abs(targetY - vp.scrollTop) >= 1 || Math.abs(targetX - vp.scrollLeft) >= 1) {
+      this._setViewportScroll(pane, targetX, targetY);
+    } else if (pane.renderer.setPanOffset(vp.scrollLeft, vp.scrollTop)) {
+      if (pane.linkTipEl && !pane.linkTipEl.hidden) pane.linkTipEl.hidden = true;
+      pane.dirty = true;
+    }
+  }
+
+  _resetPanePan(pane) {
+    const vp = pane?.viewportEl;
+    const sp = pane?.spacerEl;
+    if (vp) {
+      vp.classList.remove("is-pannable");
+      vp.scrollLeft = 0;
+      vp.scrollTop = 0;
+    }
+    if (sp) {
+      sp.style.width = "";
+      sp.style.height = "";
+    }
+    if (pane?.canvas) {
+      pane.canvas.style.width = "";
+      pane.canvas.style.height = "";
+    }
+    if (pane) {
+      pane.panOverflowX = false;
+      pane.panOverflowY = false;
+      pane.panFollowBottom = true;
+      pane._progScrollTop = -1;
+      pane._lastScrollTop = 0;
+      pane.savedPanX = 0;
+      pane.savedPanY = 0;
+      pane._restorePan = false;
+      pane.renderer?.setPanOffset?.(0, 0);
+    }
+  }
+
+  _syncForeignPaneViewport(pane, { revealCursor = false, snapBottom = false } = {}) {
+    if (!pane || !pane.mounted || !pane.renderer) return;
+    const rect = pane.canvasWrap.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    // Refresh DPR metrics BEFORE computing grid CSS footprint so DPR/zoom changes take effect
+    // on the very first fit pass.
+    try {
+      pane.renderer.syncDpr?.();
+    } catch {
+      this._fallbackPaneToCanvas2D(pane);
+      return;
+    }
+
+    const grid = pane.renderer.getGridCssSize
+      ? pane.renderer.getGridCssSize(pane.cols, pane.rows)
+      : {
+          width: Math.ceil(Math.min(1000, Math.max(1, pane.cols)) * (pane.renderer.cellCssW || 8) + (pane.renderer.paddingPx ?? 8) * 2),
+          height: Math.ceil(Math.min(500, Math.max(1, pane.rows)) * (pane.renderer.cellCssH || 16) + (pane.renderer.paddingPx ?? 8) * 2),
+        };
+    const overflowX = grid.width > rect.width + 1;
+    const overflowY = grid.height > rect.height + 1;
+    const vp = pane.viewportEl;
+    const sp = pane.spacerEl;
+
+    if ((overflowX || overflowY) && vp && sp) {
+      // Collapse stale inline canvas dimensions BEFORE measuring scrollbars so shrinking a
+      // panned window never triggers temporary phantom scrollbars.
+      pane.canvas.style.width = "0px";
+      pane.canvas.style.height = "0px";
+      vp.classList.add("is-pannable");
+      sp.style.width = overflowX ? `${grid.width}px` : "100%";
+      sp.style.height = overflowY ? `${grid.height}px` : "100%";
+      // Re-measure after adding scrollbars so scrollbar thickness never creates phantom scrollbars
+      // on the non-overflowing axis nor hides borderline rightmost/bottommost cells.
+      const effOverflowX = overflowX || grid.width > (vp.clientWidth || rect.width) + 1;
+      const effOverflowY = overflowY || grid.height > (vp.clientHeight || rect.height) + 1;
+      sp.style.width = effOverflowX ? `${grid.width}px` : "100%";
+      sp.style.height = effOverflowY ? `${grid.height}px` : "100%";
+      pane.panOverflowX = effOverflowX;
+      pane.panOverflowY = effOverflowY;
+      const viewW = Math.max(20, vp.clientWidth || Math.floor(rect.width));
+      const viewH = Math.max(20, vp.clientHeight || Math.floor(rect.height));
+      pane.canvas.style.width = `${viewW}px`;
+      pane.canvas.style.height = `${viewH}px`;
+      try {
+        pane.renderer.resizeCanvas(viewW, viewH, pane.cols, pane.rows);
+      } catch {
+        this._fallbackPaneToCanvas2D(pane);
+        return;
+      }
+      if (pane._restorePan) {
+        pane._restorePan = false;
+        // DOM re-attach resets vp.scrollTop to 0; restore the saved offset and sync _lastScrollTop
+        // BEFORE _followForeignPaneCursor runs so it is never mistaken for a user scroll-up.
+        pane._lastScrollTop = vp.scrollTop;
+        this._setViewportScroll(pane, pane.savedPanX, pane.savedPanY);
+      }
+      this._followForeignPaneCursor(pane, { revealCursor, snapBottom });
+      pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop);
+    } else {
+      this._resetPanePan(pane);
+      try {
+        pane.renderer.resizeCanvas(rect.width, rect.height, pane.cols, pane.rows);
+      } catch {
+        this._fallbackPaneToCanvas2D(pane);
+        return;
+      }
+    }
+    pane.dirty = true;
+  }
+
+  _recordRemoteGeometry(pane, cols, rows) {
+    const clampedCols = Math.max(2, Math.min(1000, Math.floor(cols)));
+    const clampedRows = Math.max(1, Math.min(500, Math.floor(rows)));
+    pane._geomGen = (pane._geomGen || 0) + 1;
+    pane._pendingResizeSig = "";
+    pane.remoteCols = clampedCols;
+    pane.remoteRows = clampedRows;
+    return { cols: clampedCols, rows: clampedRows };
+  }
+
+  _applyRemoteGeometry(pane, cols, rows) {
+    if (!pane || !this.wasm || !(cols >= 2) || !(rows >= 1)) return;
+    const { cols: clampedCols, rows: clampedRows } = this._recordRemoteGeometry(pane, cols, rows);
+    if (pane.cols !== clampedCols || pane.rows !== clampedRows) {
+      this.wasm.resize(pane.handle, clampedCols, clampedRows);
+      pane.cols = clampedCols;
+      pane.rows = clampedRows;
+    }
+    if (pane.mounted && pane.renderer) {
+      this._syncForeignPaneViewport(pane);
     }
     pane.dirty = true;
   }
@@ -646,7 +869,11 @@ export class RexRuneWorkspace {
       const cols = Number(msg.cols || msg.columns || 0);
       const rows = Number(msg.rows || 0);
       if (pane && cols >= 2 && rows >= 1) {
-        this._applyRemoteGeometry(pane, cols, rows);
+        if (!this._canResizeBlock(bid) || pane.hydrating) {
+          this._applyRemoteGeometry(pane, cols, rows);
+        } else {
+          this._recordRemoteGeometry(pane, cols, rows);
+        }
       }
     } else if (msg.type === "block.apc") {
       const apc = msg.apc;
@@ -655,10 +882,10 @@ export class RexRuneWorkspace {
         const rows = Number(apc.rows || 0);
         const pane = this.panes.get(bid);
         if (pane && cols >= 2 && rows >= 1) {
-          pane.remoteCols = cols;
-          pane.remoteRows = rows;
           if (!this._canResizeBlock(bid) || pane.hydrating) {
             this._applyRemoteGeometry(pane, cols, rows);
+          } else {
+            this._recordRemoteGeometry(pane, cols, rows);
           }
         }
       } else if (apc?.type === "child_exited") {
@@ -674,8 +901,7 @@ export class RexRuneWorkspace {
         const cols = Number(msg.cols || msg.columns || 0);
         const rows = Number(msg.rows || 0);
         if (cols >= 2 && rows >= 1) {
-          pane.remoteCols = cols;
-          pane.remoteRows = rows;
+          this._recordRemoteGeometry(pane, cols, rows);
         }
         pane.hydrating = false;
         pane.hydrated = true;
@@ -1243,6 +1469,9 @@ export class RexRuneWorkspace {
       pane.syncLatched = false;
     }
     pane.dirty = true;
+    if (pane.mounted && (pane.panOverflowY || pane.panOverflowX) && pane.panFollowBottom) {
+      this._followForeignPaneCursor(pane);
+    }
 
     if (evMask & (EV_TITLE | EV_BELL | EV_OSC_7501 | EV_OSC_9_4 | EV_CWD | EV_OSC_133 | EV_OSC_7577)) {
       const events = this.wasm.drainEvents(pane.handle);
@@ -2088,7 +2317,14 @@ export class RexRuneWorkspace {
 
   _renderStage() {
     const win = this._activeWindow();
-    for (const pane of this.panes.values()) pane.mounted = false;
+    for (const pane of this.panes.values()) {
+      if (pane.mounted && !pane._restorePan && (pane.panOverflowX || pane.panOverflowY) && pane.viewportEl) {
+        pane.savedPanX = pane.viewportEl.scrollLeft;
+        pane.savedPanY = pane.viewportEl.scrollTop;
+        pane._restorePan = true;
+      }
+      pane.mounted = false;
+    }
 
     if (!win) {
       this._releaseHiddenRenderers();
@@ -2481,7 +2717,9 @@ export class RexRuneWorkspace {
       title: "Drag to resize floating pane",
       hidden: true,
     });
-    const canvasWrap = el("div", { class: "rr-pane-body" }, canvas, copyChipEl, linkTipEl, findBarEl);
+    const spacerEl = el("div", { class: "rr-pane-spacer" }, canvas);
+    const viewportEl = el("div", { class: "rr-pane-viewport" }, spacerEl);
+    const canvasWrap = el("div", { class: "rr-pane-body" }, viewportEl, copyChipEl, linkTipEl, findBarEl);
     const paneEl = el("section", {
       class: "rr-pane",
       "data-block-id": blockId,
@@ -2508,6 +2746,8 @@ export class RexRuneWorkspace {
       el: paneEl,
       headerEl,
       canvasWrap,
+      viewportEl,
+      spacerEl,
       canvas,
       copyChipEl,
       linkTipEl,
@@ -2527,11 +2767,41 @@ export class RexRuneWorkspace {
       liveTitle: "",
       cols: 80,
       rows: 24,
+      panOverflowX: false,
+      panOverflowY: false,
+      panFollowBottom: true,
+      _progScrollTop: -1,
+      _lastScrollTop: 0,
+      _lastCursorX: -1,
+      savedPanX: 0,
+      savedPanY: 0,
+      _restorePan: false,
+      _geomGen: 0,
+      _pendingResizeSig: "",
       selecting: false,
       mouseBtnDown: -1,
       selAnchor: null,
       _headerSig: "",
     };
+
+    viewportEl.addEventListener("scroll", () => {
+      if (!rec.renderer) return;
+      const maxY = Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+      const topChanged = Math.abs(viewportEl.scrollTop - rec._lastScrollTop) >= 1;
+      const isProgY = rec._progScrollTop >= 0 && Math.abs(viewportEl.scrollTop - rec._progScrollTop) <= 2;
+      rec._progScrollTop = -1;
+      if (topChanged && !isProgY) {
+        const tol = Math.max(24, (rec.renderer.cellCssH || 16) * 1.5);
+        rec.panFollowBottom = maxY <= 0 || (maxY - viewportEl.scrollTop) <= tol;
+      }
+      rec._lastScrollTop = viewportEl.scrollTop;
+      rec.savedPanX = viewportEl.scrollLeft;
+      rec.savedPanY = viewportEl.scrollTop;
+      if (rec.renderer.setPanOffset(viewportEl.scrollLeft, viewportEl.scrollTop)) {
+        if (rec.linkTipEl && !rec.linkTipEl.hidden) rec.linkTipEl.hidden = true;
+        rec.dirty = true;
+      }
+    }, { passive: true });
 
     this._bindFloatingControls(rec);
     this._bindCanvasMouse(rec);
@@ -2639,7 +2909,11 @@ export class RexRuneWorkspace {
       padding: this.settings.padding,
     });
     pane.dirty = true;
-    this.fitAllVisiblePanes();
+    if (pane.hydrating) {
+      this._syncForeignPaneViewport(pane);
+    } else {
+      this.fitAllVisiblePanes();
+    }
   }
 
   _attachRenderer(pane) {
@@ -2806,6 +3080,55 @@ export class RexRuneWorkspace {
 
     canvas.addEventListener("wheel", (ev) => {
       if (!this.wasm) return;
+      const vp = pane.viewportEl;
+      const maxY = vp ? Math.max(0, vp.scrollHeight - vp.clientHeight) : 0;
+      const maxX = vp ? Math.max(0, vp.scrollWidth - vp.clientWidth) : 0;
+      if (vp && (maxY > 0 || maxX > 0)) {
+        const ch = pane.renderer?.cellCssH || 16;
+        const scale = ev.deltaMode === 1 ? ch : (ev.deltaMode === 2 ? (vp.clientHeight || 300) : 1);
+        const dx = (ev.deltaX || (ev.shiftKey ? ev.deltaY : 0)) * scale;
+        const dy = (ev.shiftKey ? 0 : ev.deltaY) * scale;
+        let panned = false;
+        if (maxX > 0 && dx !== 0) {
+          const nextL = Math.max(0, Math.min(maxX, vp.scrollLeft + dx));
+          if (Math.abs(nextL - vp.scrollLeft) >= 0.5) {
+            vp.scrollLeft = nextL;
+            panned = true;
+          }
+        }
+        if (maxY > 0 && dy !== 0) {
+          const scrollbackOff = this.wasm.viewportOffset ? this.wasm.viewportOffset(pane.handle) : 0;
+          const returnFromScrollback = dy > 0 && scrollbackOff > 0 && vp.scrollTop <= 0.5;
+          const canPanDown = !returnFromScrollback && dy > 0 && vp.scrollTop < maxY - 0.5;
+          const canPanUp = dy < 0 && vp.scrollTop > 0.5;
+          if (canPanDown || canPanUp) {
+            const nextT = Math.max(0, Math.min(maxY, vp.scrollTop + dy));
+            vp.scrollTop = nextT;
+            pane._progScrollTop = -1;
+            const tol = Math.max(24, ch * 1.5);
+            pane.panFollowBottom = (maxY - nextT) <= tol;
+            panned = true;
+          }
+        }
+        if (panned) {
+          ev.preventDefault();
+          pane._lastScrollTop = vp.scrollTop;
+          pane.savedPanX = vp.scrollLeft;
+          pane.savedPanY = vp.scrollTop;
+          pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop);
+          if (pane.linkTipEl && !pane.linkTipEl.hidden) pane.linkTipEl.hidden = true;
+          pane.dirty = true;
+          return;
+        }
+        if (ev.deltaY === 0 || (ev.shiftKey && maxX > 0)) {
+          ev.preventDefault();
+          return;
+        }
+      }
+      if (ev.deltaY === 0) {
+        ev.preventDefault();
+        return;
+      }
       ev.preventDefault();
       const cm = this.wasm.cursorAndModes(pane.handle);
       const mouseTracking = (cm.modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY)) !== 0;
@@ -2841,7 +3164,7 @@ export class RexRuneWorkspace {
 
   _sendMouseSgr(blockId, button, col1, row1, pressed, modes) {
     if (modes & MODE_MOUSE_SGR) {
-      this._sendPtyInput(blockId, `\x1b[<${button};${col1};${row1}${pressed ? "M" : "m"}`);
+      this._sendPtyInput(blockId, `\x1b[<${button};${col1};${row1}${pressed ? "M" : "m"}`, { follow: false });
     }
   }
 
@@ -2893,6 +3216,9 @@ export class RexRuneWorkspace {
         const trunc = this.wasm.searchTruncated(pane.handle);
         countEl.textContent = formatCount(cur, total, trunc);
       }
+      if (this._isCopyMode(pane) && (pane.panOverflowY || pane.panOverflowX)) {
+        this._followForeignPaneCursor(pane, { revealCursor: true });
+      }
       pane.dirty = true;
     };
 
@@ -2902,6 +3228,9 @@ export class RexRuneWorkspace {
       const idx = this.wasm.searchStep(pane.handle, forward);
       const trunc = this.wasm.searchTruncated(pane.handle);
       if (idx >= 0) countEl.textContent = formatCount(idx, lastTotal, trunc);
+      if (this._isCopyMode(pane) && (pane.panOverflowY || pane.panOverflowX)) {
+        this._followForeignPaneCursor(pane, { revealCursor: true });
+      }
       pane.dirty = true;
     };
 
@@ -3022,6 +3351,7 @@ export class RexRuneWorkspace {
           foreignOwner ? el("button", {
             type: "button",
             class: "rr-btn xs warn",
+            title: "Take ownership and fit this terminal to your browser window",
             onClick: (ev) => { ev.stopPropagation(); this._takeBlockControl([bid]); },
           }, icon("hand", 11), "Take control") : null,
           pane.floating ? el("button", {
@@ -3112,23 +3442,20 @@ export class RexRuneWorkspace {
       if (rect.width < 20 || rect.height < 20) continue;
       const canResize = this._canResizeBlock(pane.blockId);
       if (!canResize) {
-        // Foreign-owned panes must NEVER send resize RPCs; keep the owner's remote grid geometry.
+        // Foreign-owned panes must NEVER send resize RPCs; keep the owner's remote grid geometry
+        // and enable GPU-accelerated scrollable viewport panning whenever the remote grid exceeds
+        // the local browser window so bottom chat bars / prompts are never clipped.
         const cols = pane.remoteCols >= 2 ? pane.remoteCols : pane.cols;
         const rows = pane.remoteRows >= 1 ? pane.remoteRows : pane.rows;
-        try {
-          if (pane.cols !== cols || pane.rows !== rows) {
-            pane.cols = cols;
-            pane.rows = rows;
-            this.wasm.resize(pane.handle, cols, rows);
-          }
-          pane.renderer.resizeCanvas(rect.width, rect.height, cols, rows);
-        } catch {
-          this._fallbackPaneToCanvas2D(pane);
-          continue;
+        if (pane.cols !== cols || pane.rows !== rows) {
+          pane.cols = cols;
+          pane.rows = rows;
+          this.wasm.resize(pane.handle, cols, rows);
         }
-        pane.dirty = true;
+        this._syncForeignPaneViewport(pane);
         continue;
       }
+      this._resetPanePan(pane);
       let fit;
       try {
         fit = pane.renderer.fitToContainer(rect.width, rect.height);
@@ -3139,13 +3466,35 @@ export class RexRuneWorkspace {
       }
       const { cols, rows } = fit;
       const changed = cols !== pane.cols || rows !== pane.rows;
+      const remoteDiffers =
+        (pane.remoteCols >= 2 && cols !== pane.remoteCols) ||
+        (pane.remoteRows >= 1 && rows !== pane.remoteRows);
       if (changed) {
         pane.cols = cols;
         pane.rows = rows;
         this.wasm.resize(pane.handle, cols, rows);
       }
-      if ((changed || forceSendResize) && this.activeSessionId && this.connState === "connected") {
-        this._rpc(rexRpc.blockResize(this.activeSessionId, pane.blockId, cols, rows)).catch(() => {});
+      const resizeSig = `${cols}x${rows}`;
+      const needSend = forceSendResize || changed || (remoteDiffers && pane._pendingResizeSig !== resizeSig);
+      if (needSend && this.activeSessionId && this.connState === "connected") {
+        const geomGen = pane._geomGen || 0;
+        pane._pendingResizeSig = resizeSig;
+        this._rpc(rexRpc.blockResize(this.activeSessionId, pane.blockId, cols, rows))
+          .then(() => {
+            if (
+              this._canResizeBlock(pane.blockId) &&
+              !pane.hydrating &&
+              pane._geomGen === geomGen &&
+              pane._pendingResizeSig === resizeSig
+            ) {
+              pane.remoteCols = cols;
+              pane.remoteRows = rows;
+              pane._pendingResizeSig = "";
+            }
+          })
+          .catch(() => {
+            if (pane._pendingResizeSig === resizeSig) pane._pendingResizeSig = "";
+          });
       }
       pane.dirty = true;
     }
@@ -3786,6 +4135,9 @@ export class RexRuneWorkspace {
     }
     this.wasm.enterCopyMode(pane.handle);
     this._updateCopyChip(pane);
+    if (pane.panOverflowY || pane.panOverflowX) {
+      this._followForeignPaneCursor(pane, { revealCursor: true });
+    }
     pane.dirty = true;
     this.imeEl.focus({ preventScroll: true });
   }
@@ -3928,16 +4280,20 @@ export class RexRuneWorkspace {
     }
   }
 
-  _sendPtyInput(blockId, data) {
+  _sendPtyInput(blockId, data, { follow = true } = {}) {
     if (!this.transport || !data) return;
     const pane = this.panes.get(blockId);
     // Refuse sending keyboard input to unmounted/minimized/copy-mode panes (P1-07)!
     if (!pane || !pane.mounted || this._isCopyMode(pane)) return;
     this._markOperatorActivity();
     if (this.connState === "connected" && this._isPaneReadyForInput(pane)) {
-      if (this.wasm && this.wasm.viewportOffset(pane.handle) > 0) {
+      if (follow && this.wasm && this.wasm.viewportOffset(pane.handle) > 0) {
         this.wasm.scrollToBottom(pane.handle);
         pane.dirty = true;
+      }
+      if (follow && (pane.panOverflowY || pane.panOverflowX)) {
+        pane.panFollowBottom = true;
+        this._followForeignPaneCursor(pane, { revealCursor: true });
       }
       if (!this.transport.sendInput(blockId, data)) {
         if (this._isReauthBuffering(blockId)) {
@@ -4140,6 +4496,9 @@ export class RexRuneWorkspace {
       ev.stopPropagation();
       const act = this.wasm.copyModeKey(pane.handle, ev.key, ev.ctrlKey);
       this._updateCopyChip(pane);
+      if (pane.panOverflowY || pane.panOverflowX) {
+        this._followForeignPaneCursor(pane, { revealCursor: true });
+      }
       pane.dirty = true;
       if (act === COPY_ACT_YANK) {
         const yanked = this.wasm.takeCopyYank(pane.handle);
@@ -4358,9 +4717,11 @@ export class RexRuneWorkspace {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     cancelAnimationFrame(this._chromeRaf);
+    cancelAnimationFrame(this._resizeRaf);
     clearTimeout(this.reconnectTimer);
     window.removeEventListener("keydown", this._onKeyDown, true);
     window.removeEventListener("mouseup", this._onMouseUp);
+    window.removeEventListener("resize", this._scheduleFit);
     this.resizeObserver?.disconnect();
     this.transport?.disconnect();
     this._disposeAllPanes();
