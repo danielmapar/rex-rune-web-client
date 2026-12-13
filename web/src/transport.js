@@ -147,6 +147,7 @@ export class GatewayRexTransport {
       onBlockLifecycle: () => {},
       onOutput: () => {},
       onError: () => {},
+      shouldReauthProbe: null,
     };
   }
 
@@ -265,6 +266,12 @@ export class GatewayRexTransport {
       this.ws = null;
       this._rejectAll("WebSocket closed");
       if (ev.code === CLOSE_REAUTH_REQUIRED) {
+        // Check client inactivity policy BEFORE probing targetsUrl so abandoned tabs neither
+        // reconnect indefinitely nor silently renew session cookies!
+        if (typeof this.handlers.shouldReauthProbe === "function" && !this.handlers.shouldReauthProbe()) {
+          this.handlers.onState("idle_disconnected", "Paused after inactivity");
+          return;
+        }
         // Gateways periodically close long-lived sockets with 4401 to re-verify session cookies:
         // probe targetsUrl first and silently reconnect when still authenticated!
         this.handlers.onState("reconnecting", "Refreshing session…", { deferReconnect: true });
@@ -390,6 +397,7 @@ export class MockRexTransport {
       onBlockLifecycle: () => {},
       onOutput: () => {},
       onError: () => {},
+      shouldReauthProbe: null,
     };
     this.clientId = "client:mock-1";
     // Start generated ID sequence above seeded 1..3 so new sessions/windows/blocks NEVER collide!
