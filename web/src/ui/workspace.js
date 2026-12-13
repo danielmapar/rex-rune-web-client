@@ -164,6 +164,7 @@ export class RexRuneWorkspace {
     this.reauthPoisoned = new Set();
     this.reauthWarnedBlocks = new Set();
     this.reauthInputQueue = new Map();
+    this.pendingClipboardReads = new Map();
     this._lastSubSig = "";
     this._lastSubSessionId = null;
     this.subscribedBlockIds = new Set();
@@ -402,6 +403,13 @@ export class RexRuneWorkspace {
     }
   }
 
+  _isReauthBuffering(blockId) {
+    return Boolean(
+      blockId &&
+      (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)),
+    );
+  }
+
   _allowReauthReconnect() {
     const idleMs = Date.now() - this.lastOperatorActivityAt;
     this.idleReauthCycles += 1;
@@ -416,7 +424,13 @@ export class RexRuneWorkspace {
     this.reauthInputQueue.clear();
     for (const [bid, pane] of this.panes.entries()) {
       if (pane.mounted && !pane.hydrating && (!this.gatewayManagedHydration || pane.hydrated) && !this.failedBlocks.has(bid)) {
-        this.reauthBufferable.add(bid);
+        // If an async clipboard read was already in-flight when 4401 arrived, poison this pane
+        // immediately so neither a rejected read nor a post-hydration read can let Enter replay!
+        if ((this.pendingClipboardReads.get(bid) || 0) > 0) {
+          this._poisonReauthBuffer(bid);
+        } else {
+          this.reauthBufferable.add(bid);
+        }
       }
     }
     return true;
@@ -570,7 +584,7 @@ export class RexRuneWorkspace {
       const expiredId = this._activePasteModalBlockId;
       this._activePasteModalBlockId = null;
       if (this.modals.isOpen()) this.modals.close();
-      if (this.reauthBufferable.has(expiredId) || this.reauthInputQueue.has(expiredId)) {
+      if (this._isReauthBuffering(expiredId)) {
         this._poisonReauthBuffer(expiredId);
       }
     }
@@ -3767,7 +3781,7 @@ export class RexRuneWorkspace {
     if (!pane || !this.wasm) return;
     // Entering Copy Mode during a 4401 refresh discards any queued buffer immediately so a
     // subsequent WASM reset during reconnect cannot replay pre-Copy-Mode input!
-    if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+    if (this._isReauthBuffering(blockId)) {
       this._poisonReauthBuffer(blockId);
     }
     this.wasm.enterCopyMode(pane.handle);
@@ -3816,23 +3830,25 @@ export class RexRuneWorkspace {
       expectedPane: pane,
     };
     if (!this._canDispatchPaste(guard)) {
-      if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
-        this._poisonReauthBuffer(blockId);
-      }
+      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
     }
+    this.pendingClipboardReads.set(blockId, (this.pendingClipboardReads.get(blockId) || 0) + 1);
     try {
       const text = await navigator.clipboard.readText();
       // Revalidate active workspace, window, focus, pane identity & visibility after async clipboard read (R4-P1-02)!
       if (!this._canDispatchPaste(guard)) {
-        if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
-          this._poisonReauthBuffer(blockId);
-        }
+        if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
         return;
       }
       if (text) this._pasteIntoBlock(blockId, text, guard);
     } catch {
+      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       this._toast("Clipboard read permission denied", "warn");
+    } finally {
+      const rem = (this.pendingClipboardReads.get(blockId) || 1) - 1;
+      if (rem <= 0) this.pendingClipboardReads.delete(blockId);
+      else this.pendingClipboardReads.set(blockId, rem);
     }
   }
 
@@ -3848,9 +3864,7 @@ export class RexRuneWorkspace {
   ) {
     const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane };
     if (!this._canDispatchPaste(guard)) {
-      if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
-        this._poisonReauthBuffer(blockId);
-      }
+      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
     }
     const { text, stripped } = sanitizePasteText(rawText);
@@ -3868,7 +3882,7 @@ export class RexRuneWorkspace {
         this._rpc(rexRpc.blockPaste(expectedSession, blockId, text)).catch((err) => {
           // If an in-flight paste failed across a 4401 refresh, poison the pane's refresh buffer so
           // a subsequent Enter cannot execute a half-typed command!
-          if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+          if (this._isReauthBuffering(blockId)) {
             this._poisonReauthBuffer(blockId);
           }
           // Only fall back to raw PTY bytes when gateway explicitly rejects block.event paste!
@@ -3926,7 +3940,7 @@ export class RexRuneWorkspace {
         pane.dirty = true;
       }
       if (!this.transport.sendInput(blockId, data)) {
-        if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+        if (this._isReauthBuffering(blockId)) {
           this._poisonReauthBuffer(blockId);
         } else if (!pane._warnedNotReady) {
           pane._warnedNotReady = true;
