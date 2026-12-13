@@ -68,6 +68,30 @@ const SYNC_OUTPUT_SAFETY_MS = 150;
 const MAX_HYDRATE_BYTES = 131_072;
 const MAX_HYDRATE_CHUNKS = 512;
 const MAX_HYDRATE_TOTAL_BYTES = 8 * 1024 * 1024;
+const OPERATOR_MUTATION_RPCS = new Set([
+  "session.create",
+  "session.destroy",
+  "session.move",
+  "session.set_label",
+  "session.new_window",
+  "session.close_window",
+  "session.focus_window",
+  "session.move_window",
+  "session.transfer_window",
+  "session.set_window_label",
+  "session.set_block_label",
+  "session.focus_block",
+  "session.new_split",
+  "session.resize_pane",
+  "session.zoom_block",
+  "session.swap_blocks",
+  "session.move_block",
+  "session.detach_block",
+  "session.own_block",
+  "session.disown_block",
+  "client.undo_close",
+  "block.close",
+]);
 
 const DEFAULT_SETTINGS = Object.freeze({
   themeId: "midnight",
@@ -137,9 +161,12 @@ export class RexRuneWorkspace {
     this.lastOperatorActivityAt = Date.now();
     this.idleReauthCycles = 0;
     this.reauthBufferable = new Set();
+    this.reauthPoisoned = new Set();
     this.reauthWarnedBlocks = new Set();
     this.reauthInputQueue = new Map();
     this._lastSubSig = "";
+    this._lastSubSessionId = null;
+    this.subscribedBlockIds = new Set();
     this._utf8Enc = new TextEncoder();
 
     this.settings = loadStoredSettings(options.initialSettings);
@@ -321,8 +348,23 @@ export class RexRuneWorkspace {
     await this.loadTargets({ autoConnect: true });
   }
 
+  _isOperatorMutationRpc(desc) {
+    if (!desc?.method) return false;
+    if (OPERATOR_MUTATION_RPCS.has(desc.method)) return true;
+    if (desc.method === "block.event") {
+      return desc.payload?.event?.type === "paste";
+    }
+    if (desc.method === "block.method") {
+      return desc.payload?.method === "write" || desc.payload?.method === "clear" || desc.payload?.method === "reset";
+    }
+    return false;
+  }
+
   _rpc(desc, timeoutMs) {
     if (!desc || !this.transport) return Promise.resolve(null);
+    if (this._isOperatorMutationRpc(desc)) {
+      this._markOperatorActivity();
+    }
     return this.transport.rpc(desc.method, desc.payload, timeoutMs);
   }
 
@@ -342,8 +384,22 @@ export class RexRuneWorkspace {
       }
     }
     this.reauthBufferable.clear();
+    this.reauthPoisoned.clear();
     this.reauthWarnedBlocks.clear();
     this.reauthInputQueue.clear();
+  }
+
+  _poisonReauthBuffer(blockId) {
+    // Once ANY input for a pane is refused during a 4401 refresh (paste, overflow, or TTL expiry),
+    // discard the pane's entire buffered queue AND refuse all further input (including Enter!)
+    // until block.hydrated completes so a truncated command can NEVER execute!
+    this.reauthBufferable.delete(blockId);
+    this.reauthPoisoned.add(blockId);
+    this.reauthInputQueue.delete(blockId);
+    if (!this.reauthWarnedBlocks.has(blockId)) {
+      this.reauthWarnedBlocks.add(blockId);
+      this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
+    }
   }
 
   _allowReauthReconnect() {
@@ -355,6 +411,7 @@ export class RexRuneWorkspace {
     }
     // Preserve short bursts of operator keystrokes typed during the brief 4401 refresh window.
     this.reauthBufferable.clear();
+    this.reauthPoisoned.clear();
     this.reauthWarnedBlocks.clear();
     this.reauthInputQueue.clear();
     for (const [bid, pane] of this.panes.entries()) {
@@ -366,19 +423,16 @@ export class RexRuneWorkspace {
   }
 
   _bufferReauthInput(blockId, data) {
+    if (this.reauthPoisoned.has(blockId)) return false;
     const bytes = this._utf8Enc.encode(String(data)).length;
     const now = Date.now();
     let entry = this.reauthInputQueue.get(blockId);
     if (!entry) {
-      entry = { chunks: [], bytes: 0, createdAt: now, dropped: false };
+      entry = { chunks: [], bytes: 0, createdAt: now };
       this.reauthInputQueue.set(blockId, entry);
     }
     if (now - entry.createdAt > 5000 || entry.bytes + bytes > 1024) {
-      entry.dropped = true;
-      if (!this.reauthWarnedBlocks.has(blockId)) {
-        this.reauthWarnedBlocks.add(blockId);
-        this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
-      }
+      this._poisonReauthBuffer(blockId);
       return false;
     }
     entry.chunks.push(String(data));
@@ -388,19 +442,22 @@ export class RexRuneWorkspace {
 
   _flushReauthInput(blockId) {
     this.reauthBufferable.delete(blockId);
+    const wasPoisoned = this.reauthPoisoned.delete(blockId);
     const alreadyWarned = this.reauthWarnedBlocks.has(blockId);
     this.reauthWarnedBlocks.delete(blockId);
     const entry = this.reauthInputQueue.get(blockId);
     this.reauthInputQueue.delete(blockId);
-    if (!entry) return;
+    if (wasPoisoned || !entry) return;
+    const pane = this.panes.get(blockId);
     const expired = Date.now() - entry.createdAt > 5000;
-    if (expired || entry.dropped) {
-      if (!alreadyWarned) {
+    // Revalidate live pane readiness (including Copy Mode!) immediately before buffered dispatch.
+    if (expired || this.connState !== "connected" || !this.transport || !this._isPaneReadyForInput(pane)) {
+      if (!alreadyWarned && entry.chunks.length > 0) {
         this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
       }
-      if (expired) return;
+      return;
     }
-    if (entry.chunks.length > 0 && this.connState === "connected" && this.transport) {
+    if (entry.chunks.length > 0) {
       this.transport.sendInput(blockId, entry.chunks.join(""));
     }
   }
@@ -448,6 +505,8 @@ export class RexRuneWorkspace {
         };
         // On connect/reconnect, clear stale hydration, inflight view counters, and progress/activity state (S3-R6-P3-5 / S4-R5-P1-03).
         this._lastSubSig = "";
+        this._lastSubSessionId = null;
+        this.subscribedBlockIds.clear();
         this.inflightViewSessions.clear();
         this.attachedSessions.clear();
         this.pendingProgramStatusSync.clear();
@@ -628,6 +687,7 @@ export class RexRuneWorkspace {
         pane.hydrated = false;
       }
       this.reauthBufferable.delete(bid);
+      this.reauthPoisoned.delete(bid);
       this.reauthWarnedBlocks.delete(bid);
       this.reauthInputQueue.delete(bid);
       this._expirePasteModal(bid);
@@ -667,6 +727,8 @@ export class RexRuneWorkspace {
     this._markOperatorActivity();
     this._clearReauthInputState();
     this._lastSubSig = "";
+    this._lastSubSessionId = null;
+    this.subscribedBlockIds.clear();
     clearTimeout(this.reconnectTimer);
     this.connGen++;
     this.selectedTargetId = targetId;
@@ -1344,28 +1406,71 @@ export class RexRuneWorkspace {
   }
 
   _syncSubscriptions() {
-    if (!this.transport || this.connState !== "connected" || !this.activeSessionId) return;
+    if (!this.transport || this.connState !== "connected") return;
     const ids = new Set();
-    const win = this._activeWindow();
-    if (win) {
-      for (const b of collectWindowBlocks(win)) {
-        if (!b.block_id) continue;
-        // Subscribe tiled blocks and ALL visible floating blocks (including restored server-minimized ones!).
-        if ((b.layerKind === "floating" || this.localFloating.has(b.block_id)) && this._isFloatingMinimized(b.block_id, b.layerState)) {
-          continue;
+    if (this.activeSessionId) {
+      const win = this._activeWindow();
+      if (win) {
+        for (const b of collectWindowBlocks(win)) {
+          if (!b.block_id) continue;
+          // Subscribe tiled blocks and ALL visible floating blocks (including restored server-minimized ones!).
+          if ((b.layerKind === "floating" || this.localFloating.has(b.block_id)) && this._isFloatingMinimized(b.block_id, b.layerState)) {
+            continue;
+          }
+          ids.add(b.block_id);
         }
-        ids.add(b.block_id);
       }
     }
-    const subSig = `${this.activeSessionId}|${[...ids].sort().join(",")}`;
-    if (!ids.size) {
+    const subSig = this.activeSessionId && ids.size ? `${this.activeSessionId}|${[...ids].sort().join(",")}` : "";
+    if (!subSig) {
+      for (const oldId of this.subscribedBlockIds) {
+        const oldPane = this.panes.get(oldId);
+        if (oldPane) {
+          oldPane.hydrated = false;
+          oldPane.hydrating = false;
+        }
+        this._expirePasteModal(oldId);
+      }
+      this.subscribedBlockIds.clear();
       if (this._lastSubSig !== "") {
+        const prevSid = this.activeSessionId || this._lastSubSessionId || "";
         this._lastSubSig = "";
-        this.transport.subscribe(this.activeSessionId, [], {});
+        this._lastSubSessionId = null;
+        this.transport.subscribe(prevSid, [], {});
       }
       return;
     }
+    if (subSig === this._lastSubSig) return;
+
+    // Invalidate readiness for blocks leaving the subscription set and require fresh hydration
+    // for blocks newly entering/re-entering under gateway-managed hydration!
+    for (const oldId of this.subscribedBlockIds) {
+      if (!ids.has(oldId)) {
+        const oldPane = this.panes.get(oldId);
+        if (oldPane) {
+          oldPane.hydrated = false;
+          oldPane.hydrating = false;
+        }
+        this._expirePasteModal(oldId);
+        this.reauthBufferable.delete(oldId);
+        this.reauthPoisoned.delete(oldId);
+        this.reauthInputQueue.delete(oldId);
+      }
+    }
+    if (this.gatewayManagedHydration) {
+      for (const newId of ids) {
+        if (!this.subscribedBlockIds.has(newId)) {
+          const newPane = this.panes.get(newId);
+          if (newPane) {
+            newPane.hydrated = false;
+            newPane.hydrating = true;
+          }
+        }
+      }
+    }
     this._lastSubSig = subSig;
+    this._lastSubSessionId = this.activeSessionId;
+    this.subscribedBlockIds = new Set(ids);
 
     const subGens = {};
     for (const bid of ids) {
@@ -3569,6 +3674,7 @@ export class RexRuneWorkspace {
     this._markOperatorActivity();
     this._expirePasteModal(blockId);
     this.reauthBufferable.delete(blockId);
+    this.reauthPoisoned.delete(blockId);
     this.reauthInputQueue.delete(blockId);
     const pane = this.panes.get(blockId);
     if (pane) {
@@ -3697,11 +3803,21 @@ export class RexRuneWorkspace {
       expectedWindow: this.activeWindowId,
       expectedPane: pane,
     };
-    if (!this._canDispatchPaste(guard)) return;
+    if (!this._canDispatchPaste(guard)) {
+      if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
+        this._poisonReauthBuffer(blockId);
+      }
+      return;
+    }
     try {
       const text = await navigator.clipboard.readText();
       // Revalidate active workspace, window, focus, pane identity & visibility after async clipboard read (R4-P1-02)!
-      if (!this._canDispatchPaste(guard)) return;
+      if (!this._canDispatchPaste(guard)) {
+        if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
+          this._poisonReauthBuffer(blockId);
+        }
+        return;
+      }
       if (text) this._pasteIntoBlock(blockId, text, guard);
     } catch {
       this._toast("Clipboard read permission denied", "warn");
@@ -3719,7 +3835,12 @@ export class RexRuneWorkspace {
     } = {},
   ) {
     const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane };
-    if (!this._canDispatchPaste(guard)) return;
+    if (!this._canDispatchPaste(guard)) {
+      if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId) || this.reauthPoisoned.has(blockId)) {
+        this._poisonReauthBuffer(blockId);
+      }
+      return;
+    }
     const { text, stripped } = sanitizePasteText(rawText);
     if (!text) {
       if (stripped) this._toast("Blocked paste containing only unsafe control characters", "warn");
@@ -3788,6 +3909,9 @@ export class RexRuneWorkspace {
         pane.dirty = true;
       }
       this.transport.sendInput(blockId, data);
+      return;
+    }
+    if (this.reauthPoisoned.has(blockId)) {
       return;
     }
     if (
@@ -4133,6 +4257,7 @@ export class RexRuneWorkspace {
 
   _disposePane(blockId) {
     this.reauthBufferable.delete(blockId);
+    this.reauthPoisoned.delete(blockId);
     this.reauthWarnedBlocks.delete(blockId);
     this.reauthInputQueue.delete(blockId);
     const pane = this.panes.get(blockId);
