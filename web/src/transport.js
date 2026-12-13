@@ -588,10 +588,12 @@ export class MockRexTransport {
             label: s.label,
           })),
         };
-      case "session.attach":
+      case "session.attach": {
         if (!payload.session_id) throw this._rpcError("bad_request", "session_id required");
-        if (!findSess(payload.session_id)) throw this._rpcError("session_not_found", "session not found");
-        return { ok: true };
+        const s = findSess(payload.session_id);
+        if (!s) throw this._rpcError("session_not_found", "session not found");
+        return { client_id: "client:mock-1", view: structuredClone(s) };
+      }
       case "session.view": {
         const s = findSess(payload.session_id);
         if (!s) throw this._rpcError("session_not_found", "session not found");

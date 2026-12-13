@@ -7,7 +7,7 @@
     "rex_rune_wasm.wasm standalone": 50.6,
     "rex-rune-wasm engine (WebGL2: WASM + Bridge + WebGL2)": 61.5,
     "rex-rune-wasm engine (Canvas2D fallback dependency set)": 64.8,
-    "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": 143.3,
+    "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": 143.6,
     "xterm@6.0 DOM + Search + CSS (engine only)": 101.2,
     "xterm@6.0 + WebGL2 + Search + CSS (engine only)": 136.2,
     "ghostty-web@0.4 (JS with embedded libghostty WASM, engine only)": 188.1,

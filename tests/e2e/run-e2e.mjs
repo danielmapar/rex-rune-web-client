@@ -107,31 +107,32 @@ server.on("upgrade", (req, socket) => {
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { sessions: [{ session_id: "session:gw-1", label: "gw" }] } });
         } else if (msg.method === "session.list") {
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { sessions: [{ session_id: "session:gw-1", label: "gw" }] } });
-        } else if (msg.method === "session.view") {
+        } else if (msg.method === "session.attach" || msg.method === "session.view") {
+          const gwView = {
+            session_id: "session:gw-1",
+            label: "gw",
+            revision: 1,
+            active_window_id: "window:gw-1",
+            windows: [
+              {
+                window_id: "window:gw-1",
+                label: "active-tab",
+                focused_block_id: "block:gw-1",
+                layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-1" }, blocks: [{ block_id: "block:gw-1", label: "shell" }] }],
+              },
+              {
+                window_id: "window:gw-2",
+                label: "bg-tab",
+                focused_block_id: "block:gw-2",
+                layers: [{ layer_id: "layer:2", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-2" }, blocks: [{ block_id: "block:gw-2", label: "agent" }] }],
+              },
+            ],
+          };
           wsSendText(socket, {
             type: "rpc_result",
             id: msg.id,
             ok: true,
-            payload: {
-              session_id: "session:gw-1",
-              label: "gw",
-              revision: 1,
-              active_window_id: "window:gw-1",
-              windows: [
-                {
-                  window_id: "window:gw-1",
-                  label: "active-tab",
-                  focused_block_id: "block:gw-1",
-                  layers: [{ layer_id: "layer:1", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-1" }, blocks: [{ block_id: "block:gw-1", label: "shell" }] }],
-                },
-                {
-                  window_id: "window:gw-2",
-                  label: "bg-tab",
-                  focused_block_id: "block:gw-2",
-                  layers: [{ layer_id: "layer:2", kind: "tiled", bounds: [0, 0, 1, 1], layout: { block_id: "block:gw-2" }, blocks: [{ block_id: "block:gw-2", label: "agent" }] }],
-                },
-              ],
-            },
+            payload: msg.method === "session.attach" ? { client_id: "client:e2e", view: gwView } : gwView,
           });
         } else if (msg.method === "block.method" && msg.payload?.method === "program_status") {
           const isBg = msg.payload?.block_id === "block:gw-2";

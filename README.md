@@ -22,7 +22,7 @@ Reproducible via `npm run bench` (see [`benchmarks/results.json`](benchmarks/res
 
 | Engine | Gzipped Bundle | B1: 10 MiB ANSI Parse / Render+rAF | B2: 120×40 TUI Frame p99 *(p50)* † | B5: 120×40 Unicode/CJK Frame p99 † | B3: 50k-Line Search (matches) | B4: 4-Pane 100 Bursts (end-barrier) |
 |---|---:|---:|---:|---:|---:|---:|
-| **`rex-rune-wasm` (Rust WASM + WebGL2)** | **61.5 KiB** *(143.3 KiB full UI)* | **68.8 ms** (`145.6 MiB/s`) / **69.7 ms** (`143.8 MiB/s` · `150.7 MB/s`) | **0.2 ms** *(0.0 ms)* *(49.7 ms 1px SwiftShader readback)* | **1.0 ms** *(p50 0.2 ms)* | **9.9 ms** (250/250) | **391.2 ms** (`0.1 ms` burst p99) |
+| **`rex-rune-wasm` (Rust WASM + WebGL2)** | **61.5 KiB** *(143.6 KiB full UI)* | **68.8 ms** (`145.6 MiB/s`) / **69.7 ms** (`143.8 MiB/s` · `150.7 MB/s`) | **0.2 ms** *(0.0 ms)* *(49.7 ms 1px SwiftShader readback)* | **1.0 ms** *(p50 0.2 ms)* | **9.9 ms** (250/250) | **391.2 ms** (`0.1 ms` burst p99) |
 | **`rex-rune-wasm` (Rust WASM + Canvas2D)** | **64.8 KiB** *(fallback dep set)* | **60.6 ms** (`165.3 MiB/s`) / **64.4 ms** (`155.6 MiB/s` · `163.1 MB/s`) | **1.5 ms** *(0.5 ms)* | **72.0 ms** *(p50 1.2 ms)* | **5.6 ms** (250/250) | **33.7 ms** (`0.1 ms` burst p99) |
 | `@xterm/xterm@6.0` (DOM baseline) | 101.2 KiB *(engine + search + CSS)* | 288.3 ms (`34.8 MiB/s`) / 294.1 ms (`34.1 MiB/s` · `35.7 MB/s`) | 6.2 ms *(4.3 ms)* | 14.2 ms *(p50 4.4 ms)* | 97.0 ms (250/250) | 35.6 ms (`0.1 ms` burst p99) |
 | `@xterm/xterm@6.0` + `@xterm/addon-webgl` | 136.2 KiB *(engine + webgl + search + CSS)* | 1262.7 ms (`7.9 MiB/s`) / 1263.3 ms (`7.9 MiB/s` · `8.3 MB/s`) | 20.5 ms *(4.3 ms)* | 7.3 ms *(p50 4.3 ms)* | 101.3 ms (250/250) | 66.2 ms (`0.1 ms` burst p99) |

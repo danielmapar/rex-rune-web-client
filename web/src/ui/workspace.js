@@ -154,6 +154,7 @@ export class RexRuneWorkspace {
     this.lastAcceptedListSeq = 0;      // highest applied membership sequence (rejects out-of-order list replies!)
     this.sessionDestroyedAt = new Map();// sessionId -> sessionListSeq when last destroyed
     this.inflightViewSessions = new Map();// sessionId -> active in-flight session.view refcount (S4-R5-P1-03!)
+    this.attachedSessions = new Set(); // sessionIds joined via session.attach in current connGen (required by Rex data.connect & own_block!)
     this.pendingProgramStatusSync = new Map();// blockId -> { token, ids, clearPrefixes, clearAll, overflow } ONLY while sync is pending
     this.syncedStatusBlocks = new Set();// blockIds whose initial program_status already synced in this connGen (dedupes bootstrap vs event-first startup!)
     this._programStatusSyncToken = 0;  // monotonic token preventing overlapping syncs from clobbering live state
@@ -337,6 +338,7 @@ export class RexRuneWorkspace {
         };
         // On connect/reconnect, clear stale hydration, inflight view counters, and progress/activity state (S3-R6-P3-5 / S4-R5-P1-03).
         this.inflightViewSessions.clear();
+        this.attachedSessions.clear();
         this.pendingProgramStatusSync.clear();
         this.syncedStatusBlocks.clear();
         this.activity.clearAll();
@@ -465,6 +467,7 @@ export class RexRuneWorkspace {
     this.lastAcceptedListSeq = 0;
     this.sessionDestroyedAt.clear();
     this.inflightViewSessions.clear();
+    this.attachedSessions.clear();
     this.pendingProgramStatusSync.clear();
     this.syncedStatusBlocks.clear();
     this.activity.clearAll();
@@ -515,6 +518,7 @@ export class RexRuneWorkspace {
       if (!validIds.has(k)) {
         this.sessionEpochs.set(k, (this.sessionEpochs.get(k) || 0) + 1);
         this.destroyedSessions.add(k);
+        this.attachedSessions.delete(k);
         this.views.delete(k);
         this.sessionRevisions.delete(k);
       }
@@ -718,8 +722,22 @@ export class RexRuneWorkspace {
     const reqEpoch = this.sessionEpochs.get(sessionId) || 0;
     this.inflightViewSessions.set(sessionId, (this.inflightViewSessions.get(sessionId) || 0) + 1);
     let raw;
+    const needAttach = !this.attachedSessions.has(sessionId);
     try {
-      raw = await this._rpc(rexRpc.viewSession(sessionId));
+      if (needAttach) {
+        // Real Rex 1.0.1 requires `session.attach` (not only `session.attach_all`) before `data.connect` / `own_block`,
+        // and returns `{ client_id, view }` directly in one RPC. Fall back to `session.view` if a stub omits `.view`.
+        raw = await this._rpc(rexRpc.attach(sessionId));
+        if (gen === this.connGen && !this.disposed) {
+          this.attachedSessions.add(sessionId);
+          if (raw?.client_id && !this.myClientId) this.myClientId = raw.client_id;
+        }
+        if (!raw?.view && !Array.isArray(raw?.windows)) {
+          raw = await this._rpc(rexRpc.viewSession(sessionId));
+        }
+      } else {
+        raw = await this._rpc(rexRpc.viewSession(sessionId));
+      }
     } finally {
       // Scope refcount decrement to its connection generation so a delayed prior-target reply cannot clobber current tracking (S4-R5-P1-03).
       if (gen === this.connGen) {
@@ -736,7 +754,7 @@ export class RexRuneWorkspace {
     ) {
       return null;
     }
-    const view = raw?.session || raw;
+    const view = raw?.view || raw?.session || raw;
     if (view && typeof view === "object") {
       const nextRev = Number(view.revision ?? 0);
       const prevRev = this.sessionRevisions.get(sessionId) ?? -1;
@@ -835,6 +853,7 @@ export class RexRuneWorkspace {
         this.sessionDestroyedAt.set(eventSid, destroySeq);
         this.sessionEpochs.set(eventSid, (this.sessionEpochs.get(eventSid) || 0) + 1);
         this.destroyedSessions.add(eventSid);
+        this.attachedSessions.delete(eventSid);
         this.views.delete(eventSid);
         this.sessionRevisions.delete(eventSid);
         this.sessions = this.sessions.filter((s) => getSessionId(s) !== eventSid);
