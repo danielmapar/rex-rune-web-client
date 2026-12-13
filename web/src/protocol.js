@@ -445,7 +445,7 @@ export function encodeKeyEvent(ev, { appCursor = false } = {}) {
     return null;
   }
 
-  if (key.length === 1) {
+  if (!ctrl && (key.length === 1 || key.length === 2 && key.codePointAt(0) > 0xffff)) {
     return alt ? `\x1b${key}` : key;
   }
   return null;

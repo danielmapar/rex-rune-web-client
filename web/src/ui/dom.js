@@ -5,6 +5,7 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ICON_PATHS = {
+  keyboard: ["M2 5h20v14H2z", "M5 9h.4m3 0h.4m3 0h.4m3 0h.4m3 0h.4", "M5 12h.4m3 0h.4m3 0h.4m3 0h.4m3 0h.4", "M8 15h8"],
   sidebar: ["M3 4h18v16H3z", "M9 4v16"],
   plus: ["M12 5v14", "M5 12h14"],
   close: ["M6 6l12 12", "M18 6l-12 12"],

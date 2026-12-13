@@ -55,6 +55,9 @@ export {
  * @param {function} [options.onToast]
  * @param {function} [options.onAttentionChange]
  * @param {function} [options.onTitleChange]
+ * @param {function} [options.onStateChange] Receives { state, detail } for transport state changes.
+ * @param {function} [options.onViewportChange] Host sizes its shell synchronously using
+ *   { height, offsetTop, scale, keyboardOpen }. Restore normal layout when keyboardOpen is false.
  * @param {object} [options.initialSettings]
  */
 export function mountRexRuneClient(container, options = {}) {

@@ -1,6 +1,7 @@
 // Accessible Modal Suite: Settings (Interface / Terminal / Shortcuts / Notifications / About),
 // Listening Ports, Program Resume, Remote Directory Browser, Rename, Paste Confirm, and Close Confirm.
 
+import { KEY_LAYOUT, CHARACTERS, layoutOrder } from "./keybar.js";
 import { el, icon, setChildren } from "./dom.js";
 import { REX_THEMES, parseGhosttyTheme } from "../themes.js";
 import { DEFAULT_SHORTCUTS, eventToChord, formatChord } from "../keymap.js";
@@ -11,7 +12,8 @@ const FOCUSABLE_SEL = 'button:not(:disabled), [href], input:not(:disabled), sele
 let nextFieldId = 1;
 
 export class ModalController {
-  constructor(rootContainer) {
+  constructor(rootContainer, onOpen) {
+    this.onOpen = onOpen;
     this.rootContainer = rootContainer;
     this.backdropEl = el("div", {
       class: "rr-modal-backdrop",
@@ -91,6 +93,7 @@ export class ModalController {
 
   _show(title, bodyNodes, footerNodes = [], { wide = false, onClose = null, initialFocusEl = null } = {}) {
     this._clearRecorder();
+    this.onOpen?.();
     this.onCloseCb = onClose;
     this.boxEl.className = `rr-modal${wide ? " wide" : ""}`;
     this.boxEl.setAttribute("aria-label", title);
@@ -118,6 +121,21 @@ export class ModalController {
         first.focus();
       }
     });
+  }
+
+  openManualPaste({ onSubmit, onClose }) {
+    const input = el("textarea", {
+      class: "rr-input", rows: "4", "aria-label": "Text to paste", placeholder: "Paste text here",
+      autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false",
+    });
+    this._show("Paste from clipboard", [input], [
+      el("button", { type: "button", class: "rr-btn", text: "Cancel", onClick: () => this.close() }),
+      el("button", { type: "button", class: "rr-btn primary", text: "Paste", onClick: () => {
+        const text = input.value;
+        this.close();
+        if (text) onSubmit(text);
+      } }),
+    ], { onClose, initialFocusEl: input });
   }
 
   openTextPrompt({ title, label, value = "", placeholder = "", confirmLabel = "Save", onSubmit, onClose }) {
@@ -438,6 +456,7 @@ export class ModalController {
     const tabs = [
       ["interface", "Interface"],
       ["terminal", "Terminal"],
+      ["keyboard", "Keyboard"],
       ["shortcuts", "Shortcuts"],
       ["notifications", "Notifications"],
       ["about", "About"],
@@ -615,6 +634,8 @@ export class ModalController {
           this._settingRow("Copy on Selection", "Automatically copy selected text to clipboard", this._checkbox(copySelId, "Copy on selection", s.copyOnSelect, (v) => onUpdate({ copyOnSelect: v })), copySelId),
           this._settingRow("Confirm Multiline Paste", "Prompt before pasting multiline or >2 KiB text", this._checkbox(confPasteId, "Confirm multiline paste", s.confirmPaste, (v) => onUpdate({ confirmPaste: v })), confPasteId),
         );
+      } else if (tab === "keyboard") {
+        this._keyboardSettings(bodyHost, s, onUpdate);
       } else if (tab === "shortcuts") {
         const rows = DEFAULT_SHORTCUTS.map((sc) => {
           const eff = Object.prototype.hasOwnProperty.call(s.shortcuts || {}, sc.id)
@@ -707,6 +728,94 @@ export class ModalController {
       [el("div", { class: "rr-settings-layout" }, navHost, bodyHost)],
       [doneBtn],
       { wide: true, onClose },
+    );
+  }
+
+  _keyboardSettings(host, s, update) {
+    const heading = text => el("h3", { class: "rr-kb-heading", text });
+    const field = (label, hint, control) => {
+      control.id = `rr-kb-field-${nextFieldId++}`;
+      if (!control.hasAttribute("aria-label")) control.setAttribute("aria-label", label);
+      return this._settingRow(label, hint, control, control.id);
+    };
+    const check = (key, label, hint, aria = label) =>
+      field(label, hint, this._checkbox("", aria, Boolean(s[key]), value => update({ [key]: value })));
+    const select = (key, label, values) => field(label, "", el("select", {
+      class: "rr-select", onChange: ev => update({ [key]: ev.target.value }),
+    }, ...Object.entries(values).map(([value, text]) => el("option", { value, text, selected: s[key] === value }))));
+    const range = (key, label, min, max, step, unit = "ms") => {
+      const hint = el("div", { class: "rr-muted-sm", text: s[key] + " " + unit });
+      return field(label, hint, el("input", {
+        type: "range", min, max, step, value: String(s[key]),
+        onInput: ev => { hint.textContent = ev.target.value + " " + unit; },
+        onChange: ev => update({ [key]: Number(ev.target.value) }),
+      }));
+    };
+    const layout = el("div", { class: "rr-kb-layout" });
+    const hidden = new Set(Array.isArray(s.hiddenKeys) ? s.hiddenKeys : []);
+    const order = layoutOrder(s).filter(id => id !== "joystick");
+    const visible = id => this._checkbox(`rr-key-${id}`, "Show " + KEY_LAYOUT[id][0], !hidden.has(id), show => {
+      if (show) hidden.delete(id);
+      else hidden.add(id);
+      update({ hiddenKeys: [...hidden] });
+    });
+    const renderOrder = () => setChildren(layout, ...order.map((id, i) => {
+      const label = KEY_LAYOUT[id][0];
+      const move = dir => el("button", {
+        type: "button", class: "rr-btn xs", text: dir < 0 ? "↑" : "↓", disabled: !order[i + dir],
+        "aria-label": "Move " + label + (dir < 0 ? " earlier" : " later"),
+        onClick: () => {
+          [order[i], order[i + dir]] = [order[i + dir], order[i]];
+          update({ keyOrder: [...order] });
+          renderOrder();
+          layout.children[i + dir].querySelector("input").focus({ preventScroll: true });
+        },
+      });
+      return el("div", { class: "rr-row-gap" },
+        el("label", null, visible(id), " " + label), el("span", { class: "rr-spacer" }), move(-1), move(1));
+    }));
+    renderOrder();
+    layout.hidden = true;
+    const layoutButton = el("button", {
+      type: "button", class: "rr-btn", text: "Key Bar Layout", "aria-expanded": "false",
+      onClick: () => {
+        layout.hidden = !layout.hidden;
+        layoutButton.setAttribute("aria-expanded", String(!layout.hidden));
+      },
+    });
+    setChildren(host,
+      heading("On-Screen Keyboard"),
+      check("autocorrect", "Autocorrect", "Allow OS predictions and corrections for the current word.", "Autocorrect and predictive text"),
+      check("keepKeyboardOpen", "Keep Keyboard Open", "Request the keyboard again on return to the terminal."),
+      check("openKeyboardManually", "Open Keyboard Manually", "Use ⌨ to start typing after a tap or Take control."),
+      range("floatingKeyboardHeight", "Floating keyboard space", 0, 480, 20, "px"),
+      el("div", { class: "rr-muted-sm", text: "Reserve space while typing if a floating keyboard covers the prompt. Set to 0 for automatic sizing." }),
+      heading("Hardware Keyboard"),
+      select("keyRepeat", "Key Repeat", { system: "System", on: "Custom", off: "Off" }),
+      range("keyRepeatDelayMs", "Delay Until Repeat", 150, 1000, 25),
+      range("keyRepeatIntervalMs", "Key Repeat Interval", 25, 250, 5),
+      check("repeatHeldLetters", "Repeat Held Letters", "Repeat letters with custom key repeat."),
+      heading("Key Bar"),
+      select("keyBarMode", "Mobile Key Bar", { auto: "Automatic", always: "Always", never: "Hidden" }),
+      check("useSymbols", "Use Symbols", "Show ⎋ ⇥ ⌃ ⌥ ⇧ on the key bar."),
+      typeof navigator.vibrate === "function" && check("keyBarHaptics", "Haptic Feedback", "Vibrate on each key or joystick step."),
+      layoutButton, layout,
+      field("Characters", "Punctuation keys", el("input", {
+        class: "rr-input", value: s.characters ?? CHARACTERS, maxlength: "48",
+        onChange: ev => update({ characters: ev.target.value }),
+      })),
+      heading("Shortcut Groups"),
+      check("controlKeys", "Control shortcuts", "Add Ctrl+A through Ctrl+Z."),
+      check("functionKeys", "Function keys", "Add F1 through F12."),
+      field("Custom keys", "One literal shortcut per line, up to 24. Press Return separately.", el("textarea", {
+        class: "rr-input", rows: "3", value: s.customKeys || "", maxlength: "1024",
+        onChange: ev => update({ customKeys: ev.target.value }),
+      })),
+      heading("Joystick"),
+      field("Show Joystick", "Pinned beside the keyboard button.", visible("joystick")),
+      range("joystickRepeatDelayMs", "Repeat Delay", 120, 800, 20),
+      range("joystickRepeatYMs", "Up and Down Interval", 25, 300, 5),
+      range("joystickRepeatXMs", "Left and Right Interval", 25, 300, 5),
     );
   }
 

@@ -40,5 +40,6 @@ jobs:
         run: npm run test:unit
       - name: Playwright Chromium E2E & axe-core audit
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
           npm run test:e2e
+          npm run test:e2e -- --webkit

@@ -4,6 +4,7 @@
 // verifies SHA-256 read-back inside staging BEFORE touching dist/, then swaps atomically
 // with rollback protection so a rename failure can never leave dist/ missing.
 
+import { transformSync } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -42,6 +43,8 @@ const filesToCopy = [
   [path.join(ROOT, "web/src/ui/palette.js"), "ui/palette.js"],
   [path.join(ROOT, "web/src/ui/activity.js"), "ui/activity.js"],
   [path.join(ROOT, "web/src/ui/modals.js"), "ui/modals.js"],
+  [path.join(ROOT, "web/src/ui/keybar.js"), "ui/keybar.js"],
+  [path.join(ROOT, "web/src/ui/terminal-input.js"), "ui/terminal-input.js"],
   [path.join(ROOT, "web/src/ui/workspace.js"), "ui/workspace.js"],
 ];
 
@@ -61,7 +64,15 @@ try {
   for (const [src, rel] of filesToCopy) {
     const dst = path.join(STAGING, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    const buf = fs.readFileSync(src);
+    // Parse each module independently to preserve the public ESM entry points.
+    const buf = rel.endsWith(".wasm") ? fs.readFileSync(src) : Buffer.from(
+      transformSync(fs.readFileSync(src, "utf8"), {
+        loader: rel.endsWith(".css") ? "css" : "js",
+        minify: true,
+        target: ["safari16", "es2022"],
+        charset: "utf8",
+      }).code,
+    );
     fs.writeFileSync(dst, buf);
     manifest.files[rel] = {
       bytes: buf.byteLength,

@@ -63,6 +63,8 @@ import { ContextMenuController } from "./context-menu.js";
 import { PaletteController } from "./palette.js";
 import { ActivityTracker } from "./activity.js";
 import { ModalController } from "./modals.js";
+import { TerminalInput } from "./terminal-input.js";
+import { MobileKeyBar } from "./keybar.js";
 
 const SETTINGS_STORAGE_KEY = "rex-rune-web.settings.v1";
 const SYNC_OUTPUT_SAFETY_MS = 150;
@@ -113,6 +115,19 @@ const DEFAULT_SETTINGS = Object.freeze({
   showWorkingWord: false,
   chime: false,
   desktopNotifications: false,
+  keyBarMode: "auto",         // auto | always | never
+  autocorrect: false,         // off (terminal raw) | on (OS predictive text)
+  keyBarHaptics: true,
+  keepKeyboardOpen: false,
+  openKeyboardManually: false,
+  floatingKeyboardHeight: 0,
+  keyRepeat: "system",
+  keyRepeatDelayMs: 450,
+  keyRepeatIntervalMs: 55,
+  repeatHeldLetters: false,
+  joystickRepeatDelayMs: 280,
+  joystickRepeatYMs: 85,
+  joystickRepeatXMs: 65,
   shortcuts: {},
   mutedTabs: [],
   customThemes: [],
@@ -155,6 +170,12 @@ export class RexRuneWorkspace {
     this.onAttentionChange = options.onAttentionChange || null;
     this.onTitleChange = options.onTitleChange || null;
     this.onStateChange = options.onStateChange || null;
+    this.onViewportChange = options.onViewportChange || null;
+    this.keyboardOpen = false;
+    this._keyboardWanted = false;
+    this._inputEpoch = 0;
+    this._vvRaf = 0;
+    this._lastVvH = 0;
     this.capabilities = { programResume: true, ...(options.capabilities || {}) };
     this._activePasteModalBlockId = null;
     this.maxIdleReconnectMs = Number.isFinite(options.maxIdleReconnectMs) ? options.maxIdleReconnectMs : 30 * 60 * 1000;
@@ -239,7 +260,7 @@ export class RexRuneWorkspace {
     this._buildShell();
     this.ctxMenu = new ContextMenuController(this.rootEl);
     this.palette = new PaletteController(this.rootEl);
-    this.modals = new ModalController(this.rootEl);
+    this.modals = new ModalController(this.rootEl, () => this._resetInput());
 
     this._applySettingsToDom();
     this._bindGlobalEvents();
@@ -289,26 +310,222 @@ export class RexRuneWorkspace {
     });
 
     this.bodyEl = el("div", { class: "rr-body" }, this.sidebarBackdropEl, this.sidebarEl, this.stageEl);
-    setChildren(this.rootEl, this.toolbarEl, this.bodyEl, this.floatTrayEl, this.imeEl, this.toastHostEl);
-    setChildren(this.container, this.rootEl);
-
-    this.imeEl.addEventListener("input", () => {
-      const val = this.imeEl.value;
-      this.imeEl.value = "";
-      if (!val || !this.focusedBlockId) return;
-      const pane = this.panes.get(this.focusedBlockId);
-      if (pane && this._isCopyMode(pane)) return;
-      this._sendPtyInput(this.focusedBlockId, val);
+    this.input = new TerminalInput(this);
+    this.keyBar = new MobileKeyBar({
+      getSettings: () => this.settings,
+      isKeyboardOpen: () => this.keyboardOpen,
+      context: id => {
+        this.input.stopRepeat();
+        this.input.clearWord();
+        // Find owns its own keyboard. Only its local controls can run here.
+        const find = this.panes.get(this.focusedBlockId)?.findBarEl;
+        if (find && document.activeElement === find._input && (id === "esc" || id === "kb-toggle")) {
+          return { field: find._input, epoch: this._inputEpoch,
+            fieldAction: id === "esc" ? find._escape : () => find._input.blur() };
+        }
+        return this._inputContext();
+      },
+      valid: ctx => ctx?.field
+        ? this.active && !this.disposed && ctx.field === document.activeElement && ctx.epoch === this._inputEpoch
+        : this._validInput(ctx),
+      send: key => key.text ? this._sendLiteral(key.text) : this._sendVirtualKey(key),
+      paste: () => this._pasteFromClipboard(),
+      palette: () => this._openCommandPalette(),
+      toggle: () => this._toggleKeyboard(),
+      restore: ctx => {
+        if (ctx.typing && document.activeElement !== this.imeEl) this._showKeyboard();
+      },
+      onVisibility: show => this.rootEl.classList.toggle("has-keybar", show),
     });
-
-    this.imeEl.addEventListener("paste", (ev) => {
+    setChildren(this.rootEl, this.toolbarEl, this.bodyEl, this.keyBar.el, this.floatTrayEl, this.imeEl, this.toastHostEl);
+    setChildren(this.container, this.rootEl);
+    this.imeEl.addEventListener("paste", ev => {
       ev.preventDefault();
       const text = ev.clipboardData?.getData("text/plain") || "";
-      if (!text || !this.focusedBlockId) return;
-      const pane = this.panes.get(this.focusedBlockId);
-      if (pane && this._isCopyMode(pane)) return;
-      this._pasteIntoBlock(this.focusedBlockId, text);
+      const ctx = this._inputContext();
+      if (text && ctx && !ctx.copy) {
+        this.input.clearWord();
+        this._pasteIntoBlock(ctx.pane.blockId, text);
+      }
     });
+  }
+
+  get focusedBlockId() { return this._focusedBlockId; }
+  set focusedBlockId(id) {
+    if (id !== this._focusedBlockId) this._resetInput();
+    this._focusedBlockId = id;
+  }
+
+  _resetInput() {
+    this._inputEpoch++;
+    this.input?.reset();
+    this.keyBar?.cancel();
+    this.keyBar?.resetModifiers();
+  }
+
+  _inputContext() {
+    const target = document.activeElement;
+    if (!this.active || this.disposed || !this.wasm || document.hidden ||
+        this.modals.isOpen() || this.palette.isOpen() || this.ctxMenu.isOpen() || this.inlineRenameWindowId ||
+        (target && target !== this.imeEl && (target.isContentEditable || target.matches("input,textarea,select,[role=textbox]")))) return null;
+    const pane = this.panes.get(this.focusedBlockId);
+    if (!pane?.mounted) return null;
+    return { pane, gen: this.connGen, epoch: this._inputEpoch, copy: this._isCopyMode(pane),
+      typing: target === this.imeEl, session: this.activeSessionId, win: this.activeWindowId };
+  }
+
+  _validInput(ctx) {
+    const now = ctx && this._inputContext();
+    return Boolean(now && ctx.epoch === now.epoch && ctx.pane === now.pane && ctx.gen === now.gen &&
+      ctx.copy === now.copy && ctx.session === now.session && ctx.win === now.win);
+  }
+
+  _showKeyboard() {
+    // A programmatically focused sink may have no keyboard. Re-focus while
+    // the user gesture is still on the stack, before any ownership RPC.
+    if (this.keyBar.coarse && !this.keyboardOpen && document.activeElement === this.imeEl) this.imeEl.blur();
+    this._keyboardWanted = true;
+    this.imeEl.focus({ preventScroll: true });
+    this._scheduleVisualViewportSync();
+  }
+
+  _toggleKeyboard() {
+    if (!this.keyboardOpen) return this._showKeyboard();
+    this._keyboardWanted = false;
+    this._resetInput();
+    this.rootEl.focus({ preventScroll: true }); // retain hardware keyboard routing
+  }
+
+  _restoreTerminalFocus() {
+    if (this.disposed || !this.active) return;
+    if (!this.keyBar.coarse || this._keyboardWanted) this.imeEl.focus({ preventScroll: true });
+    else this.rootEl.focus({ preventScroll: true });
+  }
+
+  _scheduleVisualViewportSync() {
+    if (this.disposed || this._vvRaf) return;
+    this._vvRaf = requestAnimationFrame(() => {
+      this._vvRaf = 0;
+      if (!this.disposed) this._syncVisualViewport();
+    });
+  }
+
+  _syncVisualViewport() {
+    const vv = window.visualViewport;
+    const scale = vv?.scale || 1;
+    const focused = document.activeElement;
+    const editing = this.rootEl.contains(focused) &&
+      (focused.isContentEditable || focused.matches("textarea,input,[role=textbox]"));
+    const shrink = window.innerHeight - (vv?.height ?? window.innerHeight);
+    const reserve = focused === this.imeEl && this._keyboardWanted
+      ? Math.min(this.settings.floatingKeyboardHeight || 0, window.innerHeight * 0.65) : 0;
+    const open = this.active && !this.disposed && scale <= 1.05 &&
+      (shrink > 100 || (editing && shrink >= 24) || reserve > 0);
+    const top = open ? Math.max(0, Math.round(vv?.offsetTop || 0)) : 0;
+    const height = Math.floor(open ? Math.min(vv?.height ?? window.innerHeight, window.innerHeight - reserve) : window.innerHeight);
+    const changed = this.keyboardOpen !== open || this._lastVvH !== height || this._lastVvTop !== top;
+    if (this.keyboardOpen && !open && scale <= 1.05 && focused === this.imeEl) this._keyboardWanted = false;
+    this.keyboardOpen = open;
+    this._lastVvH = height;
+    this._lastVvTop = top;
+    this.rootEl.classList.toggle("is-kb-open", open);
+    this.rootEl.classList.toggle("is-kb-short", open && height < 520);
+    this.rootEl.classList.toggle("is-kb-landscape", open && height < 360);
+    this.onViewportChange?.({ height, offsetTop: top, scale, keyboardOpen: open });
+    const style = this.rootEl.style;
+    if (!this.onViewportChange) {
+      const bounds = this.container.getBoundingClientRect();
+      const y = Math.max(top, bounds.top);
+      Object.assign(style, {
+        position: open ? "fixed" : "", top: open ? y + "px" : "",
+        left: open ? bounds.left + "px" : "", width: open ? bounds.width + "px" : "",
+        height: open ? Math.max(0, top + height - y) + "px" : "", flex: open ? "0 0 auto" : "",
+      });
+    }
+    // Cap growth even if the embedding host uses flex: 1 1 auto.
+    style.maxHeight = open ? Math.max(0, Math.floor(top + height - this.rootEl.getBoundingClientRect().top)) + "px" : "";
+    this.keyBar.syncVisibility();
+    if (changed && this.active && !this.disposed) {
+      if (open && focused === this.imeEl) this._revealAfterFit = this.focusedBlockId;
+      this._scheduleFit();
+    }
+  }
+
+  _sendLiteral(text) {
+    // Custom shortcuts are literal. Applying Ctrl to "make" would submit a Return.
+    const ctx = this._inputContext();
+    if (!ctx || ctx.copy || containsControlChars(text)) return;
+    this.input.clearWord();
+    this._sendPtyInput(ctx.pane.blockId, text);
+  }
+
+  _sendText(text) {
+    if (!text) return;
+    const ctx = this._inputContext();
+    if (!ctx) return;
+    this.input.clearWord();
+    if (containsControlChars(text)) {
+      if (!ctx.copy) this._pasteIntoBlock(ctx.pane.blockId, text);
+      return;
+    }
+    if (ctx.copy) {
+      if (Array.from(text).length === 1) this._sendVirtualKey({ key: text });
+      return;
+    }
+    if (!this.keyBar.hasModifiers()) {
+      this._sendPtyInput(ctx.pane.blockId, text);
+      return;
+    }
+    for (const key of text) {
+      if (!this._validInput(ctx)) break;
+      if (!this._sendVirtualKey({ key })) {
+        this._toast("No terminal shortcut for this character", "warn");
+        break;
+      }
+    }
+  }
+
+  _sendVirtualKey(ev) {
+    const ctx = this._inputContext();
+    if (!ctx || !ev.key || ["Control", "Shift", "Meta", "Alt", "Unidentified", "Dead"].includes(ev.key)) return false;
+    const { pane } = ctx;
+    const mods = ev.shortcut ? {} : this.keyBar.mods;
+    const key = mods.shift && /^[a-z]$/.test(ev.key) ? ev.key.toUpperCase() : ev.key;
+    const ctrlKey = Boolean(ev.ctrlKey || mods.ctrl);
+    if (ctx.copy) {
+      this.input.clearWord();
+      this.keyBar.resetModifiers(true);
+      const act = this.wasm.copyModeKey(pane.handle, key, ctrlKey);
+      this._updateCopyChip(pane);
+      if (pane.panOverflowY || pane.panOverflowX) {
+        this._followForeignPaneCursor(pane, { revealCursor: true });
+      }
+      pane.dirty = true;
+      if (act === COPY_ACT_YANK) {
+        this._resetInput();
+        const yanked = this.wasm.takeCopyYank(pane.handle);
+        if (yanked) {
+          this._writeClipboard(yanked);
+          this._toast(`Yanked ${yanked.length} chars`, "info");
+        }
+      } else if (act === COPY_ACT_SEARCH_FWD || act === COPY_ACT_SEARCH_BWD) {
+        this._openFindBar(pane.blockId, { copySearch: true, forward: act === COPY_ACT_SEARCH_FWD });
+      } else if (act === COPY_ACT_EXITED) {
+        this._resetInput();
+      }
+      return true;
+    }
+    const cm = this.wasm.cursorAndModes(pane.handle);
+    const seq = encodeKeyEvent({
+      key, ctrlKey, altKey: Boolean(ev.altKey || mods.alt), shiftKey: Boolean(ev.shiftKey || mods.shift),
+      metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
+      getModifierState: name => ev.getModifierState?.(name),
+    }, { appCursor: (cm.modes & MODE_APP_CURSOR) !== 0 });
+    if (seq === null) return false;
+    this.input.clearWord();
+    if (this._sendPtyInput(pane.blockId, seq)) this.keyBar.resetModifiers(true);
+    else this.input.stopRepeat();
+    return true;
   }
 
   _bindGlobalEvents() {
@@ -327,12 +544,52 @@ export class RexRuneWorkspace {
       if (!this.active || this.disposed || this._resizeRaf) return;
       this._resizeRaf = requestAnimationFrame(() => {
         this._resizeRaf = 0;
-        if (this.active && !this.disposed) this.fitAllVisiblePanes();
+        if (!this.active || this.disposed) return;
+        this.fitAllVisiblePanes();
+        const pane = this.panes.get(this._revealAfterFit);
+        this._revealAfterFit = null;
+        if (pane?.mounted && pane.blockId === this.focusedBlockId && !this._isCopyMode(pane)) {
+          this.wasm.scrollToBottom(pane.handle);
+          this._followForeignPaneCursor(pane, { revealCursor: true });
+          pane.dirty = true;
+        }
       });
     };
+    this._onVisualViewportChange = () => {
+      this._scheduleVisualViewportSync();
+      this._scheduleFit();
+      clearTimeout(this._settleTimer);
+      this._settleTimer = setTimeout(() => this._scheduleVisualViewportSync(), 350);
+    };
+    this._onFocusChange = ev => {
+      if (ev.type === "focusin" && ev.target !== this.imeEl && !this.keyBar.el.contains(ev.target)) this._resetInput();
+      if (ev.type === "focusout" && ev.target === this.imeEl) this.input.stopRepeat();
+      this._onVisualViewportChange();
+    };
+    this._onKeyUp = ev => {
+      if (this.input.held === (ev.code || ev.key)) this.input.stopRepeat();
+    };
+    this._onFocusLoss = () => this._resetInput();
+    this._onVisibility = () => {
+      if (document.hidden) this._resetInput();
+      else if (this.active && this.settings.keepKeyboardOpen && this._keyboardWanted &&
+               (document.activeElement === this.imeEl || document.activeElement === document.body)) this._showKeyboard();
+      this._onVisualViewportChange();
+    };
+    window.addEventListener("blur", this._onFocusLoss);
+    document.addEventListener("visibilitychange", this._onVisibility);
+    document.addEventListener("focusin", this._onFocusChange);
+    document.addEventListener("focusout", this._onFocusChange);
+    window.addEventListener("keyup", this._onKeyUp, true);
+    window.addEventListener("orientationchange", this._onVisualViewportChange);
     window.addEventListener("keydown", this._onKeyDown, true);
     window.addEventListener("mouseup", this._onMouseUp);
-    window.addEventListener("resize", this._scheduleFit);
+    window.addEventListener("resize", this._onVisualViewportChange);
+    this._scheduleVisualViewportSync();
+    if (typeof window !== "undefined" && window.visualViewport) {
+      window.visualViewport.addEventListener("resize", this._onVisualViewportChange);
+      window.visualViewport.addEventListener("scroll", this._onVisualViewportChange);
+    }
 
     if (typeof ResizeObserver === "function") {
       this.resizeObserver = new ResizeObserver(this._scheduleFit);
@@ -493,6 +750,7 @@ export class RexRuneWorkspace {
         this.connState = st;
         this.connDetail = detail || "";
         if (st !== "connected") {
+          this._resetInput();
           this._expirePasteModal(null);
         }
         this.onStateChange?.({ state: this.connState, detail: this.connDetail });
@@ -518,6 +776,7 @@ export class RexRuneWorkspace {
         }
       },
       onReady: async (info) => {
+        this._resetInput();
         const gen = ++this.connGen;
         this.reconnectAttempt = 0;
         this.myClientId = info.client_id || null;
@@ -1538,6 +1797,14 @@ export class RexRuneWorkspace {
     this.rootEl.dataset.paneHeaders = this.settings.paneHeaders || "density";
     this.rootEl.style.setProperty("--rr-scale", String(this.settings.uiScale || 1));
 
+    const ac = this.settings.autocorrect ? "on" : "off";
+    this.imeEl.setAttribute("autocorrect", ac);
+    this.imeEl.setAttribute("autocomplete", "off");
+    this.imeEl.setAttribute("autocapitalize", "off");
+    this.imeEl.setAttribute("spellcheck", String(Boolean(this.settings.autocorrect)));
+    this.keyBar.configure();
+    this._scheduleVisualViewportSync();
+
     for (const pane of this.panes.values()) {
       if (pane.renderer) {
         try {
@@ -1560,6 +1827,11 @@ export class RexRuneWorkspace {
   _updateSettings(patch, { preserveToolbarFocus = true } = {}) {
     const rendererChanged = Boolean(patch.renderer && patch.renderer !== this.settings.renderer);
     this.settings = { ...this.settings, ...patch };
+    if ("autocorrect" in patch) this.input.clearWord();
+    if (patch.openKeyboardManually) {
+      this._keyboardWanted = false;
+      if (document.activeElement === this.imeEl) this.rootEl.focus({ preventScroll: true });
+    }
     saveStoredSettings(this.settings);
     if (rendererChanged) {
       for (const pane of this.panes.values()) {
@@ -1827,7 +2099,7 @@ export class RexRuneWorkspace {
       this.focusedBlockId &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
     ) {
-      this.imeEl.focus({ preventScroll: true });
+      this._restoreTerminalFocus();
     }
   }
 
@@ -2072,6 +2344,10 @@ export class RexRuneWorkspace {
         title: "Toggle sidebar (Ctrl+Shift+B)",
         onClick: () => this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen }),
       }, icon("sidebar", 15)),
+      this.settings.openKeyboardManually && this.settings.keyBarMode === "never" ? el("button", {
+        type: "button", class: "rr-icon-btn", "aria-label": "Toggle keyboard", text: "⌨",
+        onMousedown: ev => ev.preventDefault(), onClick: () => this._toggleKeyboard(),
+      }) : null,
       targetSelect,
       trouble ? el("span", { class: `rr-conn-pill ${trouble[0]}`, role: "status", title: this.connDetail, text: trouble[1] }) : null,
       showReconnect ? el("button", {
@@ -2413,7 +2689,7 @@ export class RexRuneWorkspace {
       (document.activeElement === document.body || document.activeElement === document.documentElement) &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
     ) {
-      this.imeEl.focus({ preventScroll: true });
+      this._restoreTerminalFocus();
     }
     queueMicrotask(() => this.fitAllVisiblePanes());
   }
@@ -2538,7 +2814,7 @@ export class RexRuneWorkspace {
         this.focusedBlockId = blockId;
         this._renderStage();
         this._syncSubscriptions();
-        this.imeEl.focus({ preventScroll: true });
+        this._restoreTerminalFocus();
       },
     }, icon("float", 12), el("span", { text: label }));
   }
@@ -2571,7 +2847,7 @@ export class RexRuneWorkspace {
       this._ensureFloatGeom(blockId);
     }
     this._renderStage();
-    this.imeEl.focus({ preventScroll: true });
+    this._restoreTerminalFocus();
   }
 
   _minimizeFloatPane(blockId) {
@@ -2998,6 +3274,7 @@ export class RexRuneWorkspace {
       }
 
       if (ev.button === 0 && this._isCopyMode(pane)) {
+        this._resetInput();
         this.wasm.exitCopyMode(pane.handle);
         this._updateCopyChip(pane);
         pane.dirty = true;
@@ -3356,7 +3633,7 @@ export class RexRuneWorkspace {
         confirmLabel: "Open anyway",
         danger: true,
         onConfirm: () => window.open(link, "_blank", "noopener,noreferrer"),
-        onClose: () => this.imeEl.focus(),
+        onClose: () => this._restoreTerminalFocus(),
       });
       return;
     }
@@ -3443,7 +3720,7 @@ export class RexRuneWorkspace {
         this.wasm.clearSearch(pane.handle);
         pane.dirty = true;
       }
-      this.imeEl.focus({ preventScroll: true });
+      this._restoreTerminalFocus();
     };
 
     input.addEventListener("input", runSearch);
@@ -3457,12 +3734,13 @@ export class RexRuneWorkspace {
       el("button", { type: "button", class: "rr-icon-btn xs", "aria-label": "Close find bar", onClick: () => close(false) }, icon("close", 12)),
     );
 
+    bar._escape = () => close(copySearchMode);
     // Bind Escape on the entire Find Bar container so focus on Aa/Prev/Next never breaks Escape.
     bar.addEventListener("keydown", (ev) => {
       ev.stopPropagation();
       if (ev.key === "Escape") {
         ev.preventDefault();
-        close(copySearchMode);
+        bar._escape();
       } else if (ev.key === "Enter" && ev.target === input) {
         ev.preventDefault();
         if (copySearchMode) {
@@ -3522,6 +3800,7 @@ export class RexRuneWorkspace {
       const hoverMode = hdrMode === "hover" && !forceShow;
 
       pane.headerEl.hidden = hidden;
+      pane.el.classList.toggle("needs-header", forceShow || multi);
       pane.el.classList.toggle("hover-header", hoverMode);
 
       const actKey = act ? `${act.state}:${act.label || ""}` : "";
@@ -3553,6 +3832,7 @@ export class RexRuneWorkspace {
             type: "button",
             class: "rr-btn xs warn",
             title: "Take ownership and fit this terminal to your browser window",
+            onMousedown: ev => ev.preventDefault(),
             onClick: (ev) => { ev.stopPropagation(); this._takeBlockControl([bid]); },
           }, icon("hand", 11), "Take control") : null,
           pane.floating ? el("button", {
@@ -3639,6 +3919,17 @@ export class RexRuneWorkspace {
       if (!pane.mounted || !pane.renderer) continue;
       // Preserve exact remote snapshot geometry while hydration bytes are replaying!
       if (pane.hydrating) continue;
+      if (pane.floating) {
+        const g = this.localFloating.get(pane.blockId);
+        if (g) {
+          const w = this.stageEl.clientWidth, h = this.stageEl.clientHeight;
+          Object.assign(pane.el.style, {
+            width: Math.min(w, g.width) + "px", height: Math.min(h, g.height) + "px",
+            left: Math.max(0, Math.min(g.x, w - g.width)) + "px",
+            top: Math.max(0, Math.min(g.y, h - g.height)) + "px",
+          });
+        }
+      }
       const rect = pane.canvasWrap.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 20) continue;
       const canResize = this._canResizeBlock(pane.blockId);
@@ -3726,7 +4017,8 @@ export class RexRuneWorkspace {
       }
     }
     if (!this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId) {
-      this.imeEl.focus({ preventScroll: true });
+      if (this.keyBar.coarse && !this.settings.openKeyboardManually) this._showKeyboard();
+      else this._restoreTerminalFocus();
     }
   }
 
@@ -3752,7 +4044,7 @@ export class RexRuneWorkspace {
       if (typeof window !== "undefined" && window.innerWidth <= 720 && this.settings.sidebarOpen) {
         this._updateSettings({ sidebarOpen: false }, { preserveToolbarFocus: false });
       }
-      this.imeEl.focus({ preventScroll: true });
+      this._restoreTerminalFocus();
       return;
     }
     this.activeSessionId = sessionId;
@@ -3828,7 +4120,7 @@ export class RexRuneWorkspace {
       { id: "tab.close_others", label: "Close Other Tabs", icon: "close", disabled: wins.length <= 1, action: () => this._requestCloseOtherWindows(sessionId, wid, tabName) },
       { id: "tab.close", label: "Close Tab", icon: "close", danger: true, action: () => this._requestCloseWindow(sessionId, wid, tabName) },
     ];
-    this.ctxMenu.open({ x, y, items, ariaLabel: `Tab menu for ${tabName}`, onClose: () => this.imeEl.focus({ preventScroll: true }) });
+    this.ctxMenu.open({ x, y, items, ariaLabel: `Tab menu for ${tabName}`, onClose: () => this._restoreTerminalFocus() });
   }
 
   _openSessionContextMenu(x, y, sess, idx) {
@@ -3837,7 +4129,7 @@ export class RexRuneWorkspace {
     this.ctxMenu.open({
       x, y,
       ariaLabel: `Session menu for ${sLabel}`,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
       items: [
         { id: "sess.rename", label: "Rename Session…", icon: "edit", action: () => this._promptRenameSession(sid, sLabel) },
         { id: "sess.new_tab", label: "New Tab in Session", icon: "plus", action: () => this._newWindow(sid) },
@@ -3863,7 +4155,7 @@ export class RexRuneWorkspace {
     this.ctxMenu.open({
       x, y,
       ariaLabel: `Pane menu for ${title}`,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
       items: [
         { id: "pane.split_r", label: "Split Right", icon: "splitH", shortcut: "ctrl+shift+d", action: () => this._splitPane("right") },
         { id: "pane.split_d", label: "Split Down", icon: "splitV", shortcut: "ctrl+alt+d", action: () => this._splitPane("down") },
@@ -3916,7 +4208,7 @@ export class RexRuneWorkspace {
           this._toast(`Create session failed: ${err.message}`, "crit");
         }
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -3950,7 +4242,7 @@ export class RexRuneWorkspace {
       label: "Tab name",
       value: current,
       onSubmit: (next) => { if (next) this._renameWindow(sessionId, windowId, next); },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -3971,7 +4263,7 @@ export class RexRuneWorkspace {
           this._toast(`Rename session failed: ${err.message}`, "crit");
         }
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -3990,7 +4282,7 @@ export class RexRuneWorkspace {
           this._toast(`Rename pane failed: ${err.message}`, "crit");
         }
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4065,7 +4357,7 @@ export class RexRuneWorkspace {
       cancelLabel: "Keep running",
       confirmLabel: "Close tab",
       onConfirm: doClose,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4091,7 +4383,7 @@ export class RexRuneWorkspace {
       cancelLabel: "Keep running",
       confirmLabel: "Close other tabs",
       onConfirm: doClose,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4110,7 +4402,7 @@ export class RexRuneWorkspace {
           this._toast(`Destroy session failed: ${err.message}`, "crit");
         }
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4172,11 +4464,21 @@ export class RexRuneWorkspace {
 
   async _takeBlockControl(blockIds) {
     if (!this.activeSessionId || !blockIds.length) return;
+    const session = this.activeSessionId, gen = this.connGen;
+    const current = () => this.active && !this.disposed && this.activeSessionId === session && gen === this.connGen;
+    const id = blockIds.includes(this.focusedBlockId) ? this.focusedBlockId : blockIds[0];
+    this._focusBlock(id);
     try {
-      await this._rpc(rexRpc.attach(this.activeSessionId)).catch(() => {});
-      await this._rpc(rexRpc.ownBlock(this.activeSessionId, blockIds, "take"));
-      await this._refreshSessionView(this.activeSessionId);
+      await this._rpc(rexRpc.attach(session)).catch(() => {});
+      if (!current()) return;
+      await this._rpc(rexRpc.ownBlock(session, blockIds, "take"));
+      if (!current()) return;
+      await this._refreshSessionView(session);
+      if (!current()) return;
+      this._syncVisualViewport();
       this.fitAllVisiblePanes(true);
+      this._revealAfterFit = id;
+      this._scheduleFit();
       this._updatePaneHeaders();
       this._toast("Took pane control", "info");
     } catch (err) {
@@ -4206,7 +4508,7 @@ export class RexRuneWorkspace {
       cancelLabel: "Keep running",
       confirmLabel: "Close pane",
       onConfirm: doClose,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4273,7 +4575,7 @@ export class RexRuneWorkspace {
         processes: Array.isArray(res?.processes) ? res.processes : [],
         status: typeof res?.status === "string" ? res.status : "ok",
         truncated: Boolean(res?.truncated),
-        onClose: () => this.imeEl.focus({ preventScroll: true }),
+        onClose: () => this._restoreTerminalFocus(),
       });
     } catch (err) {
       this._toast(`Listening ports unavailable: ${err.message}`, "warn");
@@ -4293,7 +4595,7 @@ export class RexRuneWorkspace {
           }
           this._sendPtyInput(blockId, cmd);
         },
-        onClose: () => this.imeEl.focus({ preventScroll: true }),
+        onClose: () => this._restoreTerminalFocus(),
       });
     } catch (err) {
       this._toast(`Program resume unavailable: ${err.message}`, "warn");
@@ -4322,7 +4624,7 @@ export class RexRuneWorkspace {
         if (mode === "cd") this._sendPtyInput(blockId, `cd ${quoted}`);
         else this._sendPtyInput(blockId, quoted);
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4334,13 +4636,14 @@ export class RexRuneWorkspace {
     if (this._isReauthBuffering(blockId)) {
       this._poisonReauthBuffer(blockId);
     }
+    this._resetInput();
     this.wasm.enterCopyMode(pane.handle);
     this._updateCopyChip(pane);
     if (pane.panOverflowY || pane.panOverflowX) {
       this._followForeignPaneCursor(pane, { revealCursor: true });
     }
     pane.dirty = true;
-    this.imeEl.focus({ preventScroll: true });
+    this._restoreTerminalFocus();
   }
 
   _copySelection(blockId = this.focusedBlockId) {
@@ -4394,10 +4697,18 @@ export class RexRuneWorkspace {
         if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
         return;
       }
-      if (text) this._pasteIntoBlock(blockId, text, guard);
+      if (text && this._inputContext()) this._pasteIntoBlock(blockId, text, guard);
     } catch {
       if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-      this._toast("Clipboard read permission denied", "warn");
+      if (!this._canDispatchPaste(guard) || !this._inputContext()) return;
+      this._activePasteModalBlockId = blockId;
+      this.modals.openManualPaste({
+        onSubmit: value => this._pasteIntoBlock(blockId, value, guard),
+        onClose: () => {
+          this._activePasteModalBlockId = null;
+          this._restoreTerminalFocus();
+        },
+      });
     } finally {
       const rem = (this.pendingClipboardReads.get(blockId) || 1) - 1;
       if (rem <= 0) this.pendingClipboardReads.delete(blockId);
@@ -4473,7 +4784,7 @@ export class RexRuneWorkspace {
         },
         onClose: () => {
           if (this._activePasteModalBlockId === blockId) this._activePasteModalBlockId = null;
-          this.imeEl.focus({ preventScroll: true });
+          this._restoreTerminalFocus();
         },
       });
     } else {
@@ -4482,10 +4793,10 @@ export class RexRuneWorkspace {
   }
 
   _sendPtyInput(blockId, data, { follow = true } = {}) {
-    if (!this.transport || !data) return;
+    if (!this.transport || !data) return false;
     const pane = this.panes.get(blockId);
     // Refuse sending keyboard input to unmounted/minimized/copy-mode panes (P1-07)!
-    if (!pane || !pane.mounted || this._isCopyMode(pane)) return;
+    if (!pane || !pane.mounted || this._isCopyMode(pane)) return false;
     this._markOperatorActivity();
     if (this.connState === "connected" && this._isPaneReadyForInput(pane)) {
       if (follow && this.wasm && this.wasm.viewportOffset(pane.handle) > 0) {
@@ -4503,18 +4814,18 @@ export class RexRuneWorkspace {
           pane._warnedNotReady = true;
           this._toast("Terminal disconnected — input was not sent", "warn");
         }
+        return false;
       }
-      return;
+      return true;
     }
     if (this.reauthPoisoned.has(blockId)) {
-      return;
+      return false;
     }
     if (
       this.reauthBufferable.has(blockId) &&
       (this.connState === "reconnecting" || this.connState === "connecting" || this.connState === "connected")
     ) {
-      this._bufferReauthInput(blockId, data);
-      return;
+      return this._bufferReauthInput(blockId, data);
     }
     if (!pane._warnedNotReady) {
       pane._warnedNotReady = true;
@@ -4525,6 +4836,7 @@ export class RexRuneWorkspace {
         "warn",
       );
     }
+    return false;
   }
 
   _writeClipboard(text) {
@@ -4584,7 +4896,7 @@ export class RexRuneWorkspace {
       title: "Command Palette",
       placeholder: "Type a command, theme, session, or tab…",
       items,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4610,7 +4922,7 @@ export class RexRuneWorkspace {
       title: "Switch Session / Find Terminal",
       placeholder: "Jump to any session, tab, or host…",
       items,
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4624,7 +4936,7 @@ export class RexRuneWorkspace {
         const list = [...(this.settings.customThemes || []), theme];
         this._updateSettings({ customThemes: list });
       },
-      onClose: () => this.imeEl.focus({ preventScroll: true }),
+      onClose: () => this._restoreTerminalFocus(),
     });
   }
 
@@ -4688,39 +5000,7 @@ export class RexRuneWorkspace {
       }
     }
 
-    const pane = this.focusedBlockId ? this.panes.get(this.focusedBlockId) : null;
-    if (!pane || !this.wasm) return;
-
-    // Vim Copy Mode intercepts all keys with ZERO PTY leaks!
-    if (this._isCopyMode(pane)) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const act = this.wasm.copyModeKey(pane.handle, ev.key, ev.ctrlKey);
-      this._updateCopyChip(pane);
-      if (pane.panOverflowY || pane.panOverflowX) {
-        this._followForeignPaneCursor(pane, { revealCursor: true });
-      }
-      pane.dirty = true;
-      if (act === COPY_ACT_YANK) {
-        const yanked = this.wasm.takeCopyYank(pane.handle);
-        if (yanked) {
-          this._writeClipboard(yanked);
-          this._toast(`Yanked ${yanked.length} chars`, "info");
-        }
-      } else if (act === COPY_ACT_SEARCH_FWD || act === COPY_ACT_SEARCH_BWD) {
-        this._openFindBar(pane.blockId, { copySearch: true, forward: act === COPY_ACT_SEARCH_FWD });
-      } else if (act === COPY_ACT_EXITED) {
-        this._updateCopyChip(pane);
-      }
-      return;
-    }
-
-    const cm = this.wasm.cursorAndModes(pane.handle);
-    const seq = encodeKeyEvent(ev, { appCursor: (cm.modes & MODE_APP_CURSOR) !== 0 });
-    if (seq !== null) {
-      ev.preventDefault();
-      this._sendPtyInput(pane.blockId, seq);
-    }
+    this.input.keydown(ev);
   }
 
   _dispatchAction(action) {
@@ -4876,15 +5156,20 @@ export class RexRuneWorkspace {
 
   onActivate() {
     this.active = true;
+    this._syncVisualViewport();
     this.fitAllVisiblePanes();
     for (const p of this.panes.values()) p.dirty = true;
-    queueMicrotask(() => this.imeEl.focus({ preventScroll: true }));
+    if (this.settings.keepKeyboardOpen && this._keyboardWanted) this._showKeyboard();
+    else this._restoreTerminalFocus();
   }
 
   onDeactivate() {
     this.active = false;
+    this._resetInput();
+    if (!this.settings.keepKeyboardOpen) this._keyboardWanted = false;
     this.closeModals();
     if (document.activeElement === this.imeEl) this.imeEl.blur();
+    this._syncVisualViewport();
   }
 
   closeModals() {
@@ -4916,16 +5201,31 @@ export class RexRuneWorkspace {
 
   dispose() {
     this.disposed = true;
+    this._syncVisualViewport();
+    this.input.dispose();
     cancelAnimationFrame(this.rafId);
     cancelAnimationFrame(this._chromeRaf);
     cancelAnimationFrame(this._resizeRaf);
+    cancelAnimationFrame(this._vvRaf);
     clearTimeout(this.reconnectTimer);
     window.removeEventListener("keydown", this._onKeyDown, true);
     window.removeEventListener("mouseup", this._onMouseUp);
-    window.removeEventListener("resize", this._scheduleFit);
+    clearTimeout(this._settleTimer);
+    window.removeEventListener("keyup", this._onKeyUp, true);
+    window.removeEventListener("resize", this._onVisualViewportChange);
+    window.removeEventListener("orientationchange", this._onVisualViewportChange);
+    window.removeEventListener("blur", this._onFocusLoss);
+    document.removeEventListener("focusin", this._onFocusChange);
+    document.removeEventListener("focusout", this._onFocusChange);
+    document.removeEventListener("visibilitychange", this._onVisibility);
+    if (typeof window !== "undefined" && window.visualViewport && this._onVisualViewportChange) {
+      window.visualViewport.removeEventListener("resize", this._onVisualViewportChange);
+      window.visualViewport.removeEventListener("scroll", this._onVisualViewportChange);
+    }
     this.resizeObserver?.disconnect();
     this.transport?.disconnect();
     this._disposeAllPanes();
+    this.keyBar?.dispose();
     this.ctxMenu.dispose();
     this.palette.dispose();
     this.modals.dispose();

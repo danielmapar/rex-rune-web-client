@@ -39,14 +39,23 @@ Reproducible via `npm run bench` (see [`benchmarks/results.json`](benchmarks/res
 ## Quick Start
 
 ```bash
-npm ci                                  # Installs @playwright/test & axe-core devDependencies
-npx playwright install chromium         # Installs Chromium browser for E2E & benchmarks (first run)
+npm ci                                  # Installs test tools and the pinned esbuild minifier
+npx playwright install chromium webkit  # Browser binaries for first run
 npm run build                           # Builds wasm32-unknown-unknown (+simd128) & SHA-256 verified dist/manifest.json
 npm run test:rust                       # cargo clippy -D warnings + cargo test (18 Rust core & WASM tests)
 npm run test:unit                       # Node WASM + rev-31 schema + transport + security + memory bound unit tests
-npm run test:e2e                        # Headless Chromium Playwright E2E + axe-core accessibility suite (10 suites)
+npm run test:e2e                        # Headless Chromium Playwright E2E + axe-core accessibility suite (13 suites)
+npm run test:e2e -- --webkit            # Mobile keyboard checks on WebKit
 (cd benchmarks && npm install) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
 ```
+
+## Mobile keyboards
+
+Tap a pane or **Take control** to start typing. Swipe the key bar for more keys, or drag the joystick beside ⌨ to move the cursor. Tap Ctrl, Alt or Shift once to arm the next key, twice to lock, and a third time to release. Paste opens a manual text field when the browser denies clipboard access.
+
+**Settings → Keyboard** controls the key order, characters, shortcut groups, repeat timing, autocorrect, manual opening and keyboard restoration. Custom keys insert literal text without pressing Return. The browser controls whether a focus request opens the keyboard and whether haptics are available. If a floating iPad keyboard covers the prompt without resizing the visual viewport, increase **Floating keyboard space**. Set it back to zero for automatic sizing.
+
+For device verification, take control in portrait, type and compose text near the last row, rotate to landscape, dismiss and reopen with ⌨, then switch panes during a held arrow. On iPad also try a floating keyboard and hardware keyboard. Playwright emulates viewport changes and input events. It does not run the iOS system keyboard.
 
 ## Embedding in Another Web App
 
@@ -71,6 +80,8 @@ npm run test:e2e                        # Headless Chromium Playwright E2E + axe
   });
 </script>
 ```
+
+If the host owns a full-page shell, supply `onViewportChange({ height, offsetTop, scale, keyboardOpen })`. While open, position the shell at `offsetTop` with a fixed height of `height` CSS pixels and let the terminal fill the space below the host header. Restore the shell when `keyboardOpen` is false, including on deactivation and disposal. Without this callback, the workspace positions itself within the visible area.
 
 ## License
 

@@ -2,6 +2,7 @@
 // Comprehensive Headless Chromium E2E + axe-core Accessibility Suite for rex-rune-web-client.
 // Exercises every Rex Rune 0.19.0 feature and every Round 1 regression guard end-to-end.
 
+import { exerciseKeyboard } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import http from "node:http";
@@ -203,7 +204,10 @@ server.on("upgrade", (req, socket) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const { port } = server.address();
 
-const browser = await playwright.chromium.launch({
+const webkit = process.argv.includes("--webkit");
+const browser = webkit ? await playwright.webkit.launch({
+  executablePath: process.env.WEBKIT_EXECUTABLE_PATH,
+}) : await playwright.chromium.launch({
   headless: true,
   args: ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
@@ -228,7 +232,7 @@ async function assertZeroAxeViolations(page, label) {
   );
 }
 
-try {
+async function runChromiumSuites() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 820 } });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
@@ -1659,6 +1663,250 @@ try {
     assert.equal(touchRes.foreignFollowRestored, true, "Swiping back to bottom must restore auto-follow");
     assert.deepEqual(touchErrors, [], `iPhone touch E2E errors: ${touchErrors.join("; ")}`);
     await touchCtx.close();
+  });
+
+}
+
+try {
+  if (!webkit && !process.argv.includes("--keyboard")) await runChromiumSuites();
+  await runStep("13. Mobile terminal keyboard, viewport events, gestures, IME & settings", async () => {
+    const desktop = await browser.newPage();
+    await desktop.addInitScript(() => Object.defineProperty(navigator, "maxTouchPoints", { value: 5 }));
+    await desktop.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`);
+    await desktop.waitForSelector(".rr-pane-canvas");
+    assert.equal(await desktop.locator(".rr-keybar").isHidden(), true, "Fine-pointer laptop keeps the bar hidden");
+    await desktop.close();
+
+    const iosCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const iosPage = await iosCtx.newPage();
+    const iosErrors = [];
+    iosPage.on("pageerror", (err) => iosErrors.push(err.message));
+    iosPage.on("console", (msg) => {
+      // WebKit creates a user-agent stylesheet for every native <select>.
+      // Its strict-CSP diagnostic occurs even for document.createElement("select").
+      if (webkit && msg.text().startsWith("Refused to apply a stylesheet because its hash,")) return;
+      if (msg.type() === "error") iosErrors.push(msg.text());
+    });
+    await iosPage.addInitScript(() => {
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), {
+        height: 844, width: 390, offsetTop: 0, scale: 1,
+      }) });
+      localStorage.setItem("rex-rune-web.settings.v1", JSON.stringify({ joystickRepeatDelayMs: 120, renderer: "canvas2d" }));
+    });
+    await iosPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
+    await iosPage.waitForSelector(".rr-pane-canvas");
+
+    const kb = id => iosPage.locator(`[data-rr-kb="${id}"]`);
+    const focused = () => iosPage.evaluate(() => document.activeElement === window.__rexRuneApp.imeEl);
+    await iosPage.locator(".rr-pane-canvas").first().tap();
+    assert.ok(await focused(), "Terminal tap focuses the sink");
+    await kb("esc").tap();
+    assert.ok(await focused(), "Real WebKit/Chromium tap retains IME focus");
+
+    const iosCheck = await iosPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      const bid = app.focusedBlockId;
+      const pane = app.panes.get(bid);
+      const imeStyle = getComputedStyle(app.imeEl);
+      const keyBarEl = document.querySelector(".rr-keybar");
+      const rowsBeforeKb = pane.rows;
+
+      // 1) Simulate iOS Safari software keyboard opening (visualViewport shrinks 844 -> 460 while innerHeight stays 844!)
+      const vv = window.visualViewport;
+      const resize = async (height, offsetTop = 0, scale = 1) => {
+        const event = vv.height === height ? "scroll" : "resize";
+        Object.assign(vv, { height, offsetTop, scale });
+        vv.dispatchEvent(new Event(event));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
+      };
+      await resize(460);
+      const rootRectKb = app.rootEl.getBoundingClientRect();
+      const kbRect = keyBarEl.getBoundingClientRect();
+      const kbClassOn = app.rootEl.classList.contains("is-kb-open");
+      const rowsWithKb = pane.rows;
+
+      await resize(460, 80);
+      const driftBottom = keyBarEl.getBoundingClientRect().bottom;
+      await resize(460, 80, 1.5);
+      const pinching = !app.keyboardOpen && !app.rootEl.style.maxHeight;
+      await resize(140);
+      const shortBottom = keyBarEl.getBoundingClientRect().bottom;
+      await resize(784);
+      const rowsWithShortcutBar = pane.rows;
+      app.rootEl.focus();
+      await resize(784);
+      const noFalseOpen = !app.keyboardOpen;
+      await resize(844);
+      const kbClassOff = !app.rootEl.classList.contains("is-kb-open");
+      const rowsAfterDismiss = pane.rows;
+      // 4) Capture PTY inputs from Key Bar buttons, sticky Ctrl/Alt (one-shot + double-tap lock), IME & Virtual Joystick
+      const sent = [];
+      const origSend = app.transport.sendInput.bind(app.transport);
+      app.transport.sendInput = (b, d) => { sent.push(d); return origSend(b, d); };
+      app.imeEl.focus({ preventScroll: true });
+
+      const tapKb = (sel) => {
+        const btn = document.querySelector(`[data-rr-kb="${sel}"]`);
+        btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        btn.click();
+      };
+
+      tapKb("esc");
+      tapKb("tab");
+      tapKb("shift-tab");
+      tapKb("ctrl-c");
+      tapKb("sym-|");
+      const imeStillFocused = document.activeElement === app.imeEl;
+
+      // Sticky Ctrl one-shot + IME text "l" -> \x0c, then released!
+      tapKb("ctrl");
+      const ctrlArmed = document.querySelector('[data-rr-kb="ctrl"]').classList.contains("is-armed");
+      app.imeEl.value = "l";
+      app.imeEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "l", inputType: "insertText" }));
+      const ctrlReleasedAfterOneShot = !document.querySelector('[data-rr-kb="ctrl"]').classList.contains("is-armed");
+
+      // Sticky Ctrl double-tap lock + "a" -> \x01, "e" -> \x05, stays locked until 3rd tap!
+      tapKb("ctrl");
+      tapKb("ctrl");
+      const ctrlLocked = document.querySelector('[data-rr-kb="ctrl"]').classList.contains("is-locked");
+      app.imeEl.value = "a";
+      app.imeEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "a", inputType: "insertText" }));
+      app.imeEl.value = "e";
+      app.imeEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "e", inputType: "insertText" }));
+      const ctrlStillLocked = document.querySelector('[data-rr-kb="ctrl"]').classList.contains("is-locked");
+      tapKb("ctrl");
+
+      // Sticky Alt one-shot + IME text "b" -> \x1bb
+      tapKb("alt");
+      app.imeEl.value = "b";
+      app.imeEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "b", inputType: "insertText" }));
+
+      // iOS beforeinput Backspace & Return fallback
+      app.imeEl.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" }));
+      app.imeEl.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertLineBreak" }));
+
+      // Virtual Arrow Joystick drag UP -> emits ArrowUp + repeats while held -> stops cleanly on pointerup!
+      const joy = document.querySelector('[data-rr-kb="joystick"]');
+      const jr = joy.getBoundingClientRect();
+      const jx = jr.left + jr.width / 2;
+      const jy = jr.top + jr.height / 2;
+      const sentBeforeJoy = sent.length;
+      joy.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 7, clientX: jx, clientY: jy }));
+      joy.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, clientX: jx, clientY: jy - 18 }));
+      await new Promise((r) => setTimeout(r, 420));
+      joy.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, clientX: jx, clientY: jy - 18 }));
+      const joyEmitted = sent.slice(sentBeforeJoy);
+      const countAtRelease = sent.length;
+      await new Promise((r) => setTimeout(r, 180));
+      const leakedAfterRelease = sent.length - countAtRelease;
+
+      app.transport.sendInput = origSend;
+
+      return {
+        imeFontSize: imeStyle.fontSize,
+        imePos: imeStyle.position,
+        keyBarVisible: !keyBarEl.hidden,
+        driftBottom, pinching, shortBottom, noFalseOpen, rowsBeforeKb,
+        rowsWithKb,
+        rowsWithShortcutBar,
+        rowsAfterDismiss,
+        rootHeightKb: Math.round(rootRectKb.height),
+        kbBottom: Math.round(kbRect.bottom),
+        kbClassOn,
+        kbClassOff,
+        imeStillFocused,
+        sentBeforeJoyData: sent.slice(0, sentBeforeJoy),
+        ctrlArmed,
+        ctrlReleasedAfterOneShot,
+        ctrlLocked,
+        ctrlStillLocked,
+        joyEmitted,
+        leakedAfterRelease,
+      };
+    });
+
+    assert.equal(iosCheck.driftBottom, 540);
+    assert.equal(iosCheck.shortBottom, 140);
+    assert.ok(iosCheck.pinching && iosCheck.noFalseOpen);
+    assert.equal(iosCheck.imeFontSize, "16px", "IME sink must be 16px to prevent iOS Safari auto-zoom");
+    assert.equal(iosCheck.imePos, "fixed", "IME sink must be position: fixed (0,0) to prevent iOS scroll jump");
+    assert.equal(iosCheck.keyBarVisible, true, "Mobile touch device must auto-show Rex Key Bar");
+    assert.equal(iosCheck.kbClassOn, true, "Opening iOS keyboard must activate .is-kb-open");
+    assert.ok(iosCheck.rootHeightKb <= 462, `Root must shrink above 460px iOS visualViewport, got ${iosCheck.rootHeightKb}px`);
+    assert.ok(iosCheck.kbBottom <= 462, `Key Bar must sit flush above 460px iOS keyboard, got bottom=${iosCheck.kbBottom}px`);
+    assert.ok(iosCheck.rowsWithKb < iosCheck.rowsBeforeKb - 8, `Owned PTY rows must shrink above keyboard (${iosCheck.rowsWithKb} vs ${iosCheck.rowsBeforeKb})`);
+    assert.ok(iosCheck.rowsWithShortcutBar < iosCheck.rowsBeforeKb, `iPad shortcut bar must also shrink PTY rows (${iosCheck.rowsWithShortcutBar} vs ${iosCheck.rowsBeforeKb})`);
+    assert.equal(iosCheck.kbClassOff, true, "Dismissing keyboard must remove .is-kb-open");
+    assert.ok(iosCheck.rowsAfterDismiss >= iosCheck.rowsBeforeKb - 1, "Dismissing keyboard must restore full terminal rows");
+    assert.equal(iosCheck.imeStillFocused, true, "Tapping Key Bar keys must NOT dismiss iOS keyboard / blur IME");
+    assert.deepEqual(
+      iosCheck.sentBeforeJoyData,
+      ["\x1b", "\t", "\x1b[Z", "\x03", "|", "\x0c", "\x01", "\x05", "\x1bb", "\x7f", "\r"],
+      `Unexpected Key Bar / sticky modifier / IME sequence: ${JSON.stringify(iosCheck.sentBeforeJoyData)}`,
+    );
+    assert.equal(iosCheck.ctrlArmed, true, "Single tap on Ctrl must arm one-shot modifier");
+    assert.equal(iosCheck.ctrlReleasedAfterOneShot, true, "One-shot Ctrl must release after next char");
+    assert.equal(iosCheck.ctrlLocked, true, "Second tap on Ctrl must lock modifier");
+    assert.equal(iosCheck.ctrlStillLocked, true, "Locked Ctrl must persist across multiple characters");
+    assert.ok(iosCheck.joyEmitted.length >= 2 && iosCheck.joyEmitted.every((s) => s === "\x1b[A"), `Joystick drag UP must emit & repeat ArrowUp, got ${JSON.stringify(iosCheck.joyEmitted)}`);
+    assert.equal(iosCheck.leakedAfterRelease, 0, "Joystick must stop repeating immediately on pointerup");
+
+    await exerciseKeyboard(iosPage, kb, focused);
+    // Exercise both directions even after the preceding word-buffer tests.
+    await iosPage.click('[data-rr-ctl="settings-btn"]');
+    await iosPage.click('#rr-stab-keyboard');
+    const acCheck = iosPage.locator('input[aria-label="Autocorrect and predictive text"]');
+    await acCheck.uncheck();
+    assert.equal(await iosPage.locator(".rr-ime-sink").getAttribute("autocorrect"), "off");
+    assert.equal(await iosPage.locator(".rr-ime-sink").getAttribute("spellcheck"), "false");
+    await acCheck.check();
+    const acAttrs = await iosPage.evaluate(() => ({
+      autocorrect: window.__rexRuneApp.imeEl.getAttribute("autocorrect"),
+      spellcheck: window.__rexRuneApp.imeEl.getAttribute("spellcheck"),
+    }));
+    assert.equal(acAttrs.autocorrect, "on", "Keyboard Settings toggle must enable autocorrect on IME sink");
+    assert.equal(acAttrs.spellcheck, "true", "Keyboard Settings toggle must enable spellcheck on IME sink");
+    assert.deepEqual(iosErrors, [], "App errors before axe");
+    await assertZeroAxeViolations(iosPage, "Keyboard settings");
+    await iosPage.evaluate(() => window.__rexRuneApp.setThemeId("paper-light"));
+    await assertZeroAxeViolations(iosPage, "Paper Light keyboard settings");
+    await iosPage.keyboard.press("Escape");
+    await kb("ctrl").tap();
+    const kbAxe = await iosPage.evaluate(async () => {
+      const res = await window.axe.run(document.body);
+      return res.violations.filter((v) => v.impact === "critical" || v.impact === "serious").map((v) => `${v.id}: ${v.help}`);
+    });
+    assert.deepEqual(kbAxe, [], `axe-core violations with Mobile Key Bar visible: ${kbAxe.join("; ")}`);
+    assert.deepEqual(iosErrors, [], `iOS Keyboard E2E errors: ${iosErrors.join("; ")}`);
+    const embed = await iosPage.evaluate(async () => {
+      const app = window.__rexRuneApp;
+      Object.assign(document.body.style, { display: "flex", flexDirection: "column", height: "100dvh" });
+      const header = document.createElement("div");
+      header.style.flex = "0 0 56px";
+      document.body.prepend(header);
+      app.container.style.flex = app.rootEl.style.flex = "1 1 auto";
+      app.container.style.minHeight = "0";
+      const changes = [];
+      const vv = visualViewport;
+      vv.height = 460;
+      vv.dispatchEvent(new Event("resize"));
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rect = app.rootEl.getBoundingClientRect();
+      app.onDeactivate();
+      const cleared = !app.rootEl.style.position && !app.rootEl.style.maxHeight;
+      app.onViewportChange = e => changes.push(e.keyboardOpen);
+      app.onActivate();
+      app.onDeactivate();
+      app.onActivate();
+      app.dispose();
+      return { top: rect.top, bottom: rect.bottom, cleared, changes };
+    });
+    assert.deepEqual(embed, { top: 56, bottom: 460, cleared: true, changes: [true, false, true, false] });
+    await iosCtx.close();
   });
 
   console.log(`\nALL ${results.length} E2E SUITES PASSED.`);
