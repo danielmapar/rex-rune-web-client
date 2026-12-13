@@ -40,7 +40,7 @@ export const REX_THEMES = [
   {
     id: "gruvbox-dark", name: "Gruvbox Dark", dark: true,
     bg: "#282828", surface: "#1D2021", elevated: "#3C3836", border: "#504945",
-    fg: "#EBDBB2", muted: "#A89984", accent: "#83A598", warning: "#FABD2F",
+    fg: "#EBDBB2", muted: "#B5A895", accent: "#83A598", warning: "#FABD2F",
     danger: "#FB4934", success: "#B8BB26", cursor: "#EBDBB2", selectionBg: "#504945",
     ansi: ["#282828", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984", "#928374", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2"],
   },
@@ -68,7 +68,7 @@ export const REX_THEMES = [
   {
     id: "charcoal-atelier", name: "Charcoal Atelier", dark: true,
     bg: "#161616", surface: "#1D1D1D", elevated: "#262626", border: "#373635",
-    fg: "#D6D2CC", muted: "#918E8A", accent: "#E66745", warning: "#CFBA7A",
+    fg: "#D6D2CC", muted: "#918E8A", accent: "#F07958", warning: "#CFBA7A",
     danger: "#DB6D50", success: "#9AAB84", cursor: "#E05D3A", selectionBg: "#3A3835",
     ansi: ["#222222", "#D96A4D", "#9AAB84", "#CFAE7A", "#8AA0B4", "#B193A8", "#8FAFA8", "#B5B1AB", "#5F5C58", "#E8886E", "#B3C39D", "#E0C493", "#A4B9CC", "#C8ADC0", "#A8C7C0", "#EFECE7"],
   },
@@ -117,8 +117,8 @@ export const REX_THEMES = [
   {
     id: "paper-light", name: "Paper Light", dark: false,
     bg: "#F7F8FA", surface: "#FFFFFF", elevated: "#EDF0F5", border: "#D0D7DE",
-    fg: "#1F2328", muted: "#57606A", accent: "#0969DA", warning: "#8A5300",
-    danger: "#CF222E", success: "#1A7F37", cursor: "#0969DA", selectionBg: "#BBDFFF",
+    fg: "#1F2328", muted: "#57606A", accent: "#0550AE", warning: "#8A5300",
+    danger: "#CF222E", success: "#1A7F37", cursor: "#0550AE", selectionBg: "#BBDFFF",
     ansi: ["#24292F", "#CF222E", "#116329", "#4D2D00", "#0969DA", "#8250DF", "#1B7C83", "#6E7781", "#57606A", "#A40E26", "#1A7F37", "#633C01", "#218BFF", "#A475F9", "#3192AA", "#8C959F"],
   },
   {
