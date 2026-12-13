@@ -26,6 +26,8 @@ export class MobileKeyBar {
     this.mediaChanged = () => this.syncVisibility();
     for (const mq of this.media) mq.addEventListener("change", this.mediaChanged);
     this.mods = {};
+    this.presses = new Map();
+    this.suppressClick = new WeakSet();
     this._bindButtons();
     this.configure();
   }
@@ -63,19 +65,24 @@ export class MobileKeyBar {
   }
 
   cancel() {
-    clearTimeout(this.timer);
-    if (this.press?.btn) this.suppressClick = this.press.btn;
+    for (const p of this.presses.values()) {
+      clearTimeout(p.timer);
+      this.suppressClick.add(p.btn);
+    }
+    this.presses.clear();
+    clearTimeout(this.press?.timer);
     this.press = null;
     this.joy?.classList.remove("is-active");
     if (this.thumb) this.thumb.style.transform = "";
   }
 
   _live(press) {
-    return this.press === press && !this.el.hidden && this.valid(press.origin);
+    const tracked = press.btn ? this.presses.get(press.id) : this.press;
+    return tracked === press && !this.el.hidden && this.valid(press.origin);
   }
 
   _repeat(press, key) {
-    clearTimeout(this.timer);
+    clearTimeout(press.timer);
     const s = this.getSettings();
     const interval = key === "ArrowLeft" || key === "ArrowRight" ? s.joystickRepeatXMs : s.joystickRepeatYMs;
     const next = () => {
@@ -83,9 +90,9 @@ export class MobileKeyBar {
       press.fired = true;
       this._haptic();
       this.send({ key });
-      if (this._live(press)) this.timer = setTimeout(next, Math.min(300, Math.max(25, interval || 80)));
+      if (this._live(press)) press.timer = setTimeout(next, Math.min(300, Math.max(25, interval || 80)));
     };
-    this.timer = setTimeout(next, Math.min(800, Math.max(120, s.joystickRepeatDelayMs || 280)));
+    press.timer = setTimeout(next, Math.min(800, Math.max(120, s.joystickRepeatDelayMs || 280)));
   }
 
   _activate(btn, origin) {
@@ -108,34 +115,33 @@ export class MobileKeyBar {
   _bindButtons() {
     const button = ev => ev.target.closest("button[data-rr-kb]");
     const start = (ev, point, id) => {
-      const btn = button(ev);
-      if (!btn || this.press) return;
+      const btn = button(point.target ? point : ev);
+      if (!btn || this.press || this.presses.has(id)) return;
       const origin = this.context(btn.dataset.rrKb);
-      this.suppressClick = null;
-      this.press = { btn, origin, id, x: point.clientX, y: point.clientY };
+      this.suppressClick.delete(btn);
+      const press = { btn, origin, id, x: point.clientX, y: point.clientY };
+      this.presses.set(id, press);
       const key = this.keys.get(btn)?.key;
-      if (origin && key?.startsWith("Arrow")) this._repeat(this.press, key);
+      if (origin && key?.startsWith("Arrow")) this._repeat(press, key);
     };
     const finish = (ev, point, id, up) => {
-      const p = this.press;
-      if (!p?.btn || p.id !== id) return;
+      const p = this.presses.get(id);
+      if (!p) return;
       const moved = !point || Math.hypot(point.clientX - p.x, point.clientY - p.y) > 8;
       if (!moved && !up) return;
-      this.suppressClick = p.btn;
+      this.suppressClick.add(p.btn);
       const fire = !moved && !p.fired && this._live(p);
-      this.cancel();
+      clearTimeout(p.timer);
+      this.presses.delete(id);
       if (!moved && ev.cancelable) ev.preventDefault();
       if (fire) this._activate(p.btn, p.origin);
       else if (!moved && p.fired && this.valid(p.origin)) this.restore(p.origin);
     };
     // Cancel the synthetic mouse sequence only after a tap has won over native pan-x.
     this.el.addEventListener("touchstart", ev => {
-      if (ev.touches.length !== 1) {
-        if (this.press?.btn) this.cancel();
-        return;
-      }
-      const t = ev.changedTouches[0];
-      start(ev, t, "t" + t.identifier);
+      // A second finger may already be pressing the next key, or resting
+      // outside the strip. Resolve each tap on release after checking travel.
+      for (const t of ev.changedTouches) start(ev, t, "t" + t.identifier);
     }, { passive: true });
     for (const type of ["touchmove", "touchend", "touchcancel"]) {
       this.el.addEventListener(type, ev => {
@@ -158,8 +164,8 @@ export class MobileKeyBar {
       if (!btn) return;
       ev.preventDefault();
       // Native keyboard and assistive clicks have no preceding pointer sequence.
-      if (!ev.detail || this.suppressClick !== btn) this._activate(btn, this.context(btn.dataset.rrKb));
-      this.suppressClick = null;
+      if (!ev.detail || !this.suppressClick.has(btn)) this._activate(btn, this.context(btn.dataset.rrKb));
+      this.suppressClick.delete(btn);
     });
   }
 
@@ -170,7 +176,7 @@ export class MobileKeyBar {
       "data-rr-kb": "joystick", title: "Drag to move or hold to repeat",
     }, this.thumb);
     joy.addEventListener("pointerdown", ev => {
-      if (this.press || ev.button !== 0) return;
+      if (this.press || this.presses.size || ev.button !== 0) return;
       const origin = this.context();
       if (!origin) return;
       ev.preventDefault();
@@ -188,7 +194,7 @@ export class MobileKeyBar {
       this.thumb.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
       if (dist < (p.dir ? 5 : 9)) {
         p.dir = null;
-        clearTimeout(this.timer);
+        clearTimeout(p.timer);
       } else if (!up || (!p.fired && performance.now() - p.start < 220)) {
         // Retain the current axis through a narrow band around the diagonal.
         const horizontal = p.dir === "ArrowLeft" || p.dir === "ArrowRight";

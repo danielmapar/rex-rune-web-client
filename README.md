@@ -55,7 +55,7 @@ Tap a pane or **Take control** to start typing. Swipe the key bar for more keys,
 
 **Settings → Keyboard** controls the key order, characters, shortcut groups, repeat timing, autocorrect, manual opening and keyboard restoration. Custom keys insert literal text without pressing Return. The browser controls whether a focus request opens the keyboard and whether haptics are available. If a floating iPad keyboard covers the prompt without resizing the visual viewport, increase **Floating keyboard space**. Set it back to zero for automatic sizing.
 
-For device verification, take control in portrait, type and compose text near the last row, rotate to landscape, dismiss and reopen with ⌨, then switch panes during a held arrow. On iPad also try a floating keyboard and hardware keyboard. Playwright emulates viewport changes and input events. It does not run the iOS system keyboard.
+For device verification, take control in portrait, type and compose text near the last row, rotate to landscape, dismiss and reopen with ⌨, then switch panes during a held arrow. Check overlapping taps on Esc and Tab, then dismiss with Done and close the command palette. With **Keep Keyboard Open** enabled, switch apps, return and check that one tap on ⌨ opens the keyboard if iOS left it closed. On iPad also try Split View, a floating keyboard and a hardware keyboard. Playwright emulates viewport changes and input events. It does not run the iOS system keyboard.
 
 ## Embedding in Another Web App
 

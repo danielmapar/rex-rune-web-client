@@ -313,7 +313,7 @@ export class RexRuneWorkspace {
     this.input = new TerminalInput(this);
     this.keyBar = new MobileKeyBar({
       getSettings: () => this.settings,
-      isKeyboardOpen: () => this.keyboardOpen,
+      isKeyboardOpen: () => this._keyboardVisible(),
       context: id => {
         this.input.stopRepeat();
         this.input.clearWord();
@@ -389,8 +389,14 @@ export class RexRuneWorkspace {
     this._scheduleVisualViewportSync();
   }
 
+  _keyboardVisible() {
+    // Floating keyboards and pinch zoom may not produce a measurable inset.
+    // An observed return to full height clears the intent even if focus stays.
+    return this.keyboardOpen || (this._keyboardWanted && document.activeElement === this.imeEl);
+  }
+
   _toggleKeyboard() {
-    if (!this.keyboardOpen) return this._showKeyboard();
+    if (!this._keyboardVisible()) return this._showKeyboard();
     this._keyboardWanted = false;
     this._resetInput();
     this.rootEl.focus({ preventScroll: true }); // retain hardware keyboard routing
@@ -563,7 +569,15 @@ export class RexRuneWorkspace {
     };
     this._onFocusChange = ev => {
       if (ev.type === "focusin" && ev.target !== this.imeEl && !this.keyBar.el.contains(ev.target)) this._resetInput();
-      if (ev.type === "focusout" && ev.target === this.imeEl) this.input.stopRepeat();
+      if (ev.type === "focusout" && ev.target === this.imeEl) {
+        this.input.stopRepeat();
+        // iOS Done can blur before the viewport expands. Ignore transitions
+        // into app overlays and preserve intent across host deactivation.
+        if (this.active && !document.hidden && !ev.relatedTarget &&
+            !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen()) {
+          this._keyboardWanted = false;
+        }
+      }
       this._onVisualViewportChange();
     };
     this._onKeyUp = ev => {

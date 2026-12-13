@@ -785,7 +785,7 @@ export class ModalController {
     });
     setChildren(host,
       heading("On-Screen Keyboard"),
-      check("autocorrect", "Autocorrect", "Allow OS predictions and corrections for the current word.", "Autocorrect and predictive text"),
+      check("autocorrect", "Autocorrect", "Allow OS predictions and corrections. Smart punctuation can change shell quotes.", "Autocorrect and predictive text"),
       check("keepKeyboardOpen", "Keep Keyboard Open", "Request the keyboard again on return to the terminal."),
       check("openKeyboardManually", "Open Keyboard Manually", "Use ⌨ to start typing after a tap or Take control."),
       range("floatingKeyboardHeight", "Floating keyboard space", 0, 480, 20, "px"),

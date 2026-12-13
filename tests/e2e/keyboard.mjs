@@ -18,6 +18,21 @@ export async function exerciseKeyboard(page, kb, focused) {
     });
   });
 
+  if (page.context().browser().browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    const point = async (id, name) => {
+      const rect = await kb(name).boundingBox();
+      return { id, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    };
+    const touch = (type, ...touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const esc = await point(1, "esc"), tab = await point(2, "tab");
+    await touch("touchStart", esc);
+    await touch("touchStart", esc, tab);
+    await touch("touchEnd", esc);
+    await touch("touchEnd");
+    await cdp.detach();
+    assert.deepEqual(await drain(), ["\x1b", "\t"], "Overlapping touches each commit on release");
+  }
   await kb("ctrl").tap();
   await page.evaluate(() => window.__rexRuneApp.imeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", bubbles: true })));
   await page.keyboard.insertText("l");
@@ -114,12 +129,34 @@ export async function exerciseKeyboard(page, kb, focused) {
   await settings({ openKeyboardManually: false, floatingKeyboardHeight: 0 });
   await kb("kb-toggle").tap();
   await page.waitForSelector(".rr-root:not(.is-kb-open)");
+  await kb("kb-toggle").tap();
+  assert.equal(await focused(), false, "Dismiss a floating keyboard without a viewport change");
+  await kb("kb-toggle").tap();
+  const resize = height => page.evaluate(h => {
+    visualViewport.height = h;
+    visualViewport.dispatchEvent(new Event("resize"));
+  }, height);
+  await resize(460);
+  await page.waitForSelector(".rr-root.is-kb-open");
+  await resize(844);
+  await page.waitForSelector(".rr-root:not(.is-kb-open)");
+  assert.ok(await focused(), "Safari can retain DOM focus after the viewport expands");
   await page.evaluate(() => {
     window.refocused = false;
     window.__rexRuneApp.imeEl.addEventListener("focus", () => { window.refocused = true; }, { once: true });
   });
   await kb("kb-toggle").tap();
   assert.ok(await page.evaluate(() => window.refocused), "One tap reopens with stale DOM focus");
+  await settings({ keepKeyboardOpen: false });
+  await page.evaluate(() => {
+    const app = window.__rexRuneApp;
+    app.imeEl.blur();
+    app._openCommandPalette();
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(await focused(), false, "Closing Commands after Done does not request another keyboard");
+  await kb("kb-toggle").tap();
+  assert.ok(await focused());
 
   await settings({ keyRepeat: "on", keyRepeatDelayMs: 150, keyRepeatIntervalMs: 40, repeatHeldLetters: true });
   await page.keyboard.down("a");
