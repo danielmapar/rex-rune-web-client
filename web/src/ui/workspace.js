@@ -352,7 +352,7 @@ export class RexRuneWorkspace {
     if (!desc?.method) return false;
     if (OPERATOR_MUTATION_RPCS.has(desc.method)) return true;
     if (desc.method === "block.event") {
-      return desc.payload?.event?.type === "paste";
+      return desc.payload?.event?.type === "paste" || desc.payload?.event?.type === "focus";
     }
     if (desc.method === "block.method") {
       return desc.payload?.method === "write" || desc.payload?.method === "clear" || desc.payload?.method === "reset";
@@ -567,8 +567,12 @@ export class RexRuneWorkspace {
 
   _expirePasteModal(blockId) {
     if (this._activePasteModalBlockId && (!blockId || this._activePasteModalBlockId === blockId)) {
+      const expiredId = this._activePasteModalBlockId;
       this._activePasteModalBlockId = null;
       if (this.modals.isOpen()) this.modals.close();
+      if (this.reauthBufferable.has(expiredId) || this.reauthInputQueue.has(expiredId)) {
+        this._poisonReauthBuffer(expiredId);
+      }
     }
   }
 
@@ -1468,16 +1472,19 @@ export class RexRuneWorkspace {
         }
       }
     }
-    this._lastSubSig = subSig;
-    this._lastSubSessionId = this.activeSessionId;
-    this.subscribedBlockIds = new Set(ids);
-
     const subGens = {};
     for (const bid of ids) {
-      const g = this.subGens.get(bid) || 1;
+      // Increment generation on EVERY subscription entry/re-entry so delayed lifecycle completions
+      // from an earlier subscription can NEVER prematurely reopen input on a re-entered tab!
+      const g = !this.subscribedBlockIds.has(bid)
+        ? (this.subGens.get(bid) || 0) + 1
+        : (this.subGens.get(bid) || 1);
       this.subGens.set(bid, g);
       subGens[bid] = g;
     }
+    this._lastSubSig = subSig;
+    this._lastSubSessionId = this.activeSessionId;
+    this.subscribedBlockIds = new Set(ids);
     this.transport.subscribe(this.activeSessionId, [...ids], subGens);
 
     if (!this.gatewayManagedHydration) {
@@ -3758,6 +3765,11 @@ export class RexRuneWorkspace {
   _enterCopyMode(blockId = this.focusedBlockId) {
     const pane = blockId ? this.panes.get(blockId) : null;
     if (!pane || !this.wasm) return;
+    // Entering Copy Mode during a 4401 refresh discards any queued buffer immediately so a
+    // subsequent WASM reset during reconnect cannot replay pre-Copy-Mode input!
+    if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+      this._poisonReauthBuffer(blockId);
+    }
     this.wasm.enterCopyMode(pane.handle);
     this._updateCopyChip(pane);
     pane.dirty = true;
@@ -3854,6 +3866,11 @@ export class RexRuneWorkspace {
       const bracketed = this.wasm && ((this.wasm.cursorAndModes(curPane.handle).modes & MODE_BRACKETED_PASTE) !== 0);
       if (expectedSession) {
         this._rpc(rexRpc.blockPaste(expectedSession, blockId, text)).catch((err) => {
+          // If an in-flight paste failed across a 4401 refresh, poison the pane's refresh buffer so
+          // a subsequent Enter cannot execute a half-typed command!
+          if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+            this._poisonReauthBuffer(blockId);
+          }
           // Only fall back to raw PTY bytes when gateway explicitly rejects block.event paste!
           // NEVER fall back on timeout/unconfirmed errors to prevent double-pasting!
           if (!err?.unconfirmed && (err?.code === "method_not_allowed" || err?.code === "unsupported")) {
@@ -3908,7 +3925,14 @@ export class RexRuneWorkspace {
         this.wasm.scrollToBottom(pane.handle);
         pane.dirty = true;
       }
-      this.transport.sendInput(blockId, data);
+      if (!this.transport.sendInput(blockId, data)) {
+        if (this.reauthBufferable.has(blockId) || this.reauthInputQueue.has(blockId)) {
+          this._poisonReauthBuffer(blockId);
+        } else if (!pane._warnedNotReady) {
+          pane._warnedNotReady = true;
+          this._toast("Terminal disconnected — input was not sent", "warn");
+        }
+      }
       return;
     }
     if (this.reauthPoisoned.has(blockId)) {
