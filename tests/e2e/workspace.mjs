@@ -132,6 +132,7 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
         window.fontQueries = 0;
         window.queryLocalFonts = async () => {
           window.fontQueries++;
+          if (window.fontQueries === 1) throw new DOMException("Denied", "NotAllowedError");
           return [{ family: "Fixture Mono" }, { family: "Fixture Mono" }];
         };
       });
@@ -142,15 +143,31 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       const picker = page.getByLabel("Terminal font family");
       assert.equal(await page.evaluate(() => window.fontQueries), 0);
       await page.getByRole("button", { name: "Show installed fonts" }).click();
+      await page.getByRole("button", { name: "Retry installed fonts" }).click();
       await picker.selectOption({ label: "Fixture Mono" });
       assert.equal(await picker.locator("option", { hasText: "Fixture Mono" }).count(), 1);
       assert.equal(await picker.inputValue(), '"Fixture Mono", monospace');
+      await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+      await page.getByRole("button", { name: "Show installed fonts" }).click();
+      assert.equal(await picker.locator("option:checked").textContent(), "Fixture Mono");
+      assert.equal(await picker.locator("option", { hasText: "Fixture Mono" }).count(), 1);
+      await page.evaluate(() => { window.queryLocalFonts = undefined; });
+      await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+      assert.equal(await page.getByRole("button", { name: "Show installed fonts" }).count(), 0);
       await picker.selectOption({ label: "DejaVu Sans Mono" });
       await page.setViewportSize({ width: 390, height: 600 });
       assert.equal(await picker.inputValue(), "DejaVu Sans Mono, monospace");
       assert.equal(await page.evaluate(() => window.__rexRuneApp.panes.get(window.__rexRuneApp.focusedBlockId).renderer.fontFamily),
         "DejaVu Sans Mono, monospace");
-      await page.getByRole("tab", { name: "Updates" }).click();
+      await page.route("**/dist/manifest.json", route => route.fulfill({ json: {
+        package: "rex-rune-web-client", version: "0.10.0",
+        files: { "rex-rune-client.js": { sha256: "a".repeat(64) }, "new.js": {} },
+      }}), { times: 1 });
+      const updates = page.getByRole("tab", { name: "Updates" });
+      await updates.click();
+      await page.getByText(/Reload this page manually/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Reload to finish" }).count(), 0);
+      await updates.click();
       await page.getByText("Version 0.10.0 is available.").waitFor();
       await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Reload to finish" }).click()]);
       await page.setViewportSize({ width: 1440, height: 840 });

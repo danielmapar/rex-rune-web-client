@@ -280,7 +280,7 @@ try {
   const out = {
     timestamp: new Date().toISOString(),
     environment: (hardware ? "Headless Chrome" : "Headless Chromium") + " (" + renderer + ")",
-    methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict " + TRIALS + "-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
+    methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict " + TRIALS + "-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px readPixels reported separately)",
     browser: browser.version(),
     ...(baselineRoot ? { comparison } : {}),
     bundleSizesKiB,

@@ -1,6 +1,6 @@
 // The build checks this value against package.json. Compare the running code
 // with the host's deployment, never with the desktop project's releases.
-export const CLIENT_VERSION = "0.2.2";
+export const CLIENT_VERSION = "0.2.3";
 
 // Single source for the build inputs and the runtime integrity check.
 export const DEPLOYMENT_FILES = Object.freeze([
@@ -27,6 +27,8 @@ export const DEPLOYMENT_FILES = Object.freeze([
   "ui/workspace.js",
 ]);
 
+export class DeploymentLayoutChanged extends Error {}
+
 export async function deployedVersion(manifestUrl) {
   const url = new URL(manifestUrl, location.href);
   if (url.origin !== location.origin) throw new Error("Expected a same-origin manifest");
@@ -42,7 +44,9 @@ export async function deployedVersion(manifestUrl) {
     // public asset names, never URLs or arbitrary paths from a manifest.
     if (!globalThis.crypto?.subtle) throw new Error("Update checks require a secure context");
     const unexpected = Object.keys(data.files).some(name => name !== "LICENSE" && !DEPLOYMENT_FILES.includes(name));
-    if (unexpected) throw new Error("Unexpected deployment file");
+    if (unexpected || DEPLOYMENT_FILES.some(name => !Object.hasOwn(data.files, name))) {
+      throw new DeploymentLayoutChanged("Unexpected deployment file list");
+    }
     await Promise.all(DEPLOYMENT_FILES.map(async name => {
       const file = data.files[name];
       if (!/^[a-f0-9]{64}$/.test(file?.sha256) || !Number.isSafeInteger(file?.bytes) ||

@@ -145,3 +145,23 @@ test("gateway probe cache coalesces calls and respects inventory changes", async
   assert.equal(probes, 2);
   assert.throws(() => createTargetDiscovery(() => true, -1));
 });
+
+test("gateway timeouts abort hung probes, bound concurrency and allow recovery after expiry", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  const targets = Array.from({ length: 8 }, (_, i) => ({ id: String(i) }));
+  let active = 0, peak = 0, aborted = 0, failed = true;
+  const discover = createTargetDiscovery(async (target, signal) => {
+    if (!failed) return true;
+    if (target.id === "1") throw new Error("unavailable");
+    peak = Math.max(peak, ++active);
+    signal.addEventListener("abort", () => { active--; aborted++; }, { once: true });
+    return new Promise(() => {});
+  }, 0, 20);
+  const offline = await discover(targets);
+  assert.equal(aborted, 7);
+  assert.equal(peak, 4);
+  assert.ok(offline.every(t => !t.available));
+  failed = false;
+  assert.ok((await discover(targets)).every(t => t.available));
+  assert.throws(() => createTargetDiscovery(() => true, 0, Infinity));
+});

@@ -1,7 +1,7 @@
 {
   "timestamp": "2026-12-14T22:03:52.130Z",
   "environment": "Headless Chrome (ANGLE (Intel, Mesa Intel(R) Iris(R) Xe Graphics (ADL GT2), OpenGL ES 3.2))",
-  "methodology": "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 7-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
+  "methodology": "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 7-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px readPixels reported separately)",
   "browser": "159.0.8154.58",
   "comparison": [
     {

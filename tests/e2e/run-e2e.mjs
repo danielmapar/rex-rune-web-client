@@ -235,6 +235,7 @@ const browser = firefox ? await playwright.firefox.launch() : webkit ? await pla
   args: ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
 
+console.log("Engine:", browser.browserType().name(), browser.version());
 const results = [];
 async function runStep(name, fn) {
   const t0 = Date.now();

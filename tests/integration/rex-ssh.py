@@ -1,6 +1,7 @@
 """Run only in the disposable offline container documented in RELEASE-COVERAGE."""
 import json
 import os
+import sys
 from pathlib import Path
 import socket
 import subprocess as sp
@@ -77,6 +78,16 @@ AllowAgentForwarding no
         forwarded = status("--server", "unix://" + str(dest))
         assert direct["instance_id"] == forwarded["instance_id"]
         assert dest.stat().st_mode & 0o077 == 0
+        # Confirm a different user cannot connect, even with the path.
+        sp.run([sys.executable, "-c", """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as sock:
+    try:
+        sock.connect(sys.argv[1])
+    except PermissionError:
+        sys.exit(0)
+    sys.exit("forwarded socket accessible to another user")
+""", dest], user="nobody", group="nogroup", extra_groups=[], check=True, timeout=5)
         print("PASS Rex", forwarded["rex_version"], "revision", forwarded["api_revision"],
               "command-only SSH discovery and server identity over forwarded Unix socket")
     finally:

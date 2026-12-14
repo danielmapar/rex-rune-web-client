@@ -4,7 +4,7 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway using the Rex 1.0.1 API (revision 31).
 
-## What's new in web client 0.2.2
+## What's new in web client 0.2.3
 
 See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0) and [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1).
 
@@ -18,7 +18,7 @@ The browser uses the host's authenticated HTTP/WebSocket gateway. Native display
 
 ## Gateway configuration
 
-The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target. To share concurrent probes, create a single `const discover = createTargetDiscovery(probe, 5000)` per authorized inventory and call `await discover(authorizedInventory)` for each request. Import the factory from the same module. Use immutable records and replace them when the endpoint changes. Set a timeout in the probe and rate-limit the gateway endpoint.
+The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target. To share concurrent probes, create a single `const discover = createTargetDiscovery(probe, 5000)` per authorized inventory and call `await discover(authorizedInventory)` for each request. Import the factory from the same module. Use immutable records and replace them when the endpoint changes. The adapter runs up to four probes per lookup and passes an AbortSignal as the second argument. Honor the signal to release resources at the three-second deadline. Rate-limit the gateway endpoint.
 
 For a Rex-only SSH gateway, an operator can run the optional [OpenSSH helper](scripts/forward-rex.mjs) on a Unix gateway host with Node.js. Configure a trusted SSH alias and host key first. Use an unused path in a private directory owned by the gateway user.
 
@@ -45,7 +45,7 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
 
 ## Browser benchmarks
 
-The [0.2.2 hardware run](benchmarks/hardware.json) compared 0.1.0 and 0.2.2 in Chrome 159 on an Intel Iris Xe. It alternated builds over seven trials per engine and records quartiles. The median CJK p99 dropped from 148.3 to 41.2 ms on Canvas2D and rose from 2.8 to 3.3 ms on WebGL2. Canvas2D still exceeded a 16.7 ms frame budget on slow frames. Four-pane bursts went from 9.8 to 12.9 ms on Canvas2D and from 15.6 to 15.5 ms on WebGL2. This machine had concurrent workloads. See [how to reproduce the measurements](RELEASE-COVERAGE.md#paired-desktop-gpu-timing).
+The [0.2.2 hardware run](benchmarks/hardware.json) compared 0.1.0 and 0.2.2 in Chrome 159 on an Intel Iris Xe. It alternated builds over seven trials per engine and records quartiles. The median CJK p99 dropped from 148.3 to 41.2 ms on Canvas2D and rose from 2.8 to 3.3 ms on WebGL2. Canvas2D still exceeded a 16.7 ms frame budget on slow frames. Four-pane bursts went from 9.8 to 12.9 ms on Canvas2D and from 15.6 to 15.5 ms on WebGL2. The Canvas2D search went from 8.3 to 11.4 ms. The separate four-slot run took 43.3 ms for all 32,000 lines through the next frame. Version 0.1.0 lacked slots, so only the four-pane harness has a baseline. The machine had concurrent workloads and most quartile ranges overlap. See [how to reproduce the measurements](RELEASE-COVERAGE.md#paired-desktop-gpu-timing).
 
 ### Software rendering comparison for 0.2.1
 

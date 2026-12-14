@@ -1,7 +1,7 @@
 // Accessible Modal Suite: Settings (Interface / Terminal / Shortcuts / Notifications / About),
 // Listening Ports, Program Resume, Remote Directory Browser, Rename, Paste Confirm, and Close Confirm.
 
-import { CLIENT_VERSION, deployedVersion, isUpgrade } from "../updates.js";
+import { CLIENT_VERSION, DeploymentLayoutChanged, deployedVersion, isUpgrade } from "../updates.js";
 import { KEY_LAYOUT, CHARACTERS, layoutOrder } from "./keybar.js";
 import { el, icon, setChildren } from "./dom.js";
 import { REX_THEMES, parseGhosttyTheme } from "../themes.js";
@@ -21,7 +21,13 @@ function fontPicker(id, current, onUpdate) {
     ...["JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New"]
       .map(name => [name, name + ", monospace"]),
   ];
-  if (current && !families.some(([, value]) => value === current)) families.push([current, current]);
+  if (current && !families.some(([, value]) => value === current)) {
+    let label = current;
+    if (typeof current === "string" && current.endsWith('", monospace')) {
+      try { label = JSON.parse(current.slice(0, -", monospace".length)); } catch { /* custom fallback */ }
+    }
+    families.push([label, current]);
+  }
   const picker = el("select", {
     id, class: "rr-select", "aria-label": "Terminal font family",
     onChange: ev => onUpdate({ fontFamily: ev.target.value }),
@@ -35,11 +41,12 @@ function fontPicker(id, current, onUpdate) {
         const fonts = await window.queryLocalFonts();
         if (!picker.isConnected) return;
         const known = new Set(Array.from(picker.options, option => option.text));
+        const values = new Set(Array.from(picker.options, option => option.value));
         const names = new Set(fonts.map(font => font.family));
         for (const text of [...names].sort()) {
           if (known.has(text) || typeof text !== "string" || !text || text.length > 128 || containsControlChars(text)) continue;
           const value = JSON.stringify(text) + ", monospace";
-          picker.append(el("option", { text, value }));
+          if (!values.has(value)) picker.append(el("option", { text, value }));
         }
         load.hidden = true;
         picker.focus();
@@ -781,7 +788,11 @@ export class ModalController {
           const newer = isUpgrade(version);
           status.textContent = newer ? "Version " + version + " is available." : "No newer version deployed.";
           reload.hidden = !newer;
-        }).catch(() => { status.textContent = "Could not check for updates. Reopen Updates to retry."; });
+        }).catch(error => {
+          status.textContent = error instanceof DeploymentLayoutChanged
+            ? "The deployment file list changed. Reload this page manually after deployment finishes."
+            : "Could not check for updates. Reopen Updates to retry.";
+        });
       } else {
         setChildren(bodyHost,
           el("div", { class: "rr-about-card" },
