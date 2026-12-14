@@ -45,22 +45,24 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
 
 ## Browser benchmarks
 
-Run `npm run build` and `npm run bench` after installing the benchmark dependencies. To compare two builds on one runner, set `REX_BENCH_BASELINE` to the directory of an earlier built checkout. The [comparison workflow](.github/workflows/bench.yml) alternates execution order against 0.1.0. The previous 0.2.0 [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
+Run `npm run build` and `npm run bench` after installing the benchmark dependencies. To compare against an earlier built checkout, set `REX_BENCH_BASELINE` to its directory. The [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
 
 | Engine | Gzip KiB | 10 MiB parse | Parse + frame | TUI p99 | CJK p99 | Search 50k lines | Hits | Four panes, 100 bursts |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| rex-rune-wasm (webgl2) | 62 | 169 | 170.1 | 0.4 | 5 | 18.2 | 250 | 31.7 |
-| rex-rune-wasm (canvas2d) | 65.6 | 124.2 | 134.1 | 4.7 | 210.5 | 8 | 250 | 8.5 |
-| xterm@6.0 (DOM baseline) | 101.2 | 1238.4 | 1241.1 | 14.9 | 48.6 | 204.6 | 250 | 95.8 |
-| xterm@6.0 + WebGL2 | 136.2 | 2280.9 | 2319.1 | 34.1 | 9.9 | 242.6 | 250 | 804.4 |
-| ghostty-web@0.4 | 188.1 | 301.6 | 324.2 | 0.3 | 0.4 | 21.6 | 3 | 38.7 |
+| rex-rune-wasm (webgl2) | 62 | 130.9 | 132.1 | 0.3 | 2.7 | 10.9 | 250 | 805.7 |
+| rex-rune-wasm (canvas2d) | 65.8 | 80.1 | 86.9 | 1.4 | 26.7 | 10.4 | 250 | 90.2 |
+| xterm@6.0 (DOM baseline) | 101.2 | 703.3 | 704.4 | 7.6 | 27.7 | 122.7 | 250 | 38.9 |
+| xterm@6.0 + WebGL2 | 136.2 | 1847 | 1847.8 | 21.3 | 8.5 | 140.4 | 250 | 101.9 |
+| ghostty-web@0.4 | 188.1 | 192 | 209.8 | 0.3 | 0.3 | 15.3 | 3 | 137.7 |
 | restty@0.3 | 839.9 | — | — | — | — | — | — | — |
 
-That production build totals **141.4 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. The median through the next animation frame was **29.6 ms**.
+The [paired run](https://github.com/danielmapar/rex-rune-web-client/actions/runs/49401640271) alternated [0.1.0](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92) and [0.2.1](https://github.com/danielmapar/rex-rune-web-client/commit/d1d14bf) on one runner. For the mixed CJK redraws, the Canvas2D p99 fell from 94 to 26.7 ms while the WebGL2 p99 rose from 1.6 to 2.7 ms. The WebGL2 median held at 0.2 ms. These are submission timings on a software renderer. Hardware, fonts and system load can change them.
 
-- Parse + frame and the four-pane burst test include a final animation frame. The TUI and CJK columns measure each engine's submit or callback API. Those APIs can defer drawing. A separate synchronous 1-pixel WebGL2 readback took 127.4 ms at the median on SwiftShader.
+The production web client totals **142.3 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. Timing starts before the first burst and ends on the first animation frame after all four terminals submit their draws. The median for all 32,000 lines was **27.1 ms**.
+
+- Parse + frame and the four-pane burst test include a final animation frame. The TUI and CJK columns measure each engine's submit or callback API. Those APIs can defer drawing. A separate synchronous 1-pixel WebGL2 readback took 78.3 ms at the median on SwiftShader.
 - The search has 250 expected hits. The ghostty-web run retained only three. The restty wrapper acknowledged queued input before processing it, so completion times are unavailable.
-- For 10,000 fuzzy comparisons, JavaScript took 8.8 ms and individual WebAssembly calls took 92.5 ms. Both returned 6,229 hits.
+- For 10,000 fuzzy comparisons, JavaScript took 4.6 ms and individual WebAssembly calls took 37 ms. Both returned 6,229 hits.
 
 ## Quick Start
 
