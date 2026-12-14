@@ -12,6 +12,46 @@ const FOCUSABLE_SEL = 'button:not(:disabled), [href], input:not(:disabled), sele
 
 let nextFieldId = 1;
 
+// Query Local Font Access only after an explicit gesture. Keep the list
+// inside this picker. Only the selected font becomes a saved preference.
+function fontPicker(id, current, onUpdate) {
+  const families = [
+    ["Default", "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace"],
+    ["System monospace", "ui-monospace, monospace"],
+    ...["JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New"]
+      .map(name => [name, name + ", monospace"]),
+  ];
+  if (current && !families.some(([, value]) => value === current)) families.push([current, current]);
+  const picker = el("select", {
+    id, class: "rr-select", "aria-label": "Terminal font family",
+    onChange: ev => onUpdate({ fontFamily: ev.target.value }),
+  }, ...families.map(([text, value]) => el("option", { text, value, selected: current === value })));
+  if (typeof window.queryLocalFonts !== "function") return picker;
+  const load = el("button", {
+    type: "button", class: "rr-btn sm", text: "Show installed fonts",
+    onClick: async () => {
+      load.disabled = true;
+      try {
+        const fonts = await window.queryLocalFonts();
+        if (!picker.isConnected) return;
+        const known = new Set(Array.from(picker.options, option => option.text));
+        const names = new Set(fonts.map(font => font.family));
+        for (const text of [...names].sort()) {
+          if (known.has(text) || typeof text !== "string" || !text || text.length > 128 || containsControlChars(text)) continue;
+          const value = JSON.stringify(text) + ", monospace";
+          picker.append(el("option", { text, value }));
+        }
+        load.hidden = true;
+        picker.focus();
+      } catch {
+        load.disabled = false;
+        load.textContent = "Retry installed fonts";
+      }
+    },
+  });
+  return el("div", { class: "rr-font-picker" }, picker, load);
+}
+
 export class ModalController {
   constructor(rootContainer, onOpen) {
     this.onOpen = onOpen;
@@ -596,12 +636,6 @@ export class ModalController {
       } else if (tab === "terminal") {
         const rendId = `rr-f-rend-${nextFieldId++}`;
         const familyId = "rr-f-family-" + nextFieldId++;
-        const families = [
-          ["Default", "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace"],
-          ["System monospace", "ui-monospace, monospace"],
-          ...["JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New"]
-            .map(name => [name, name + ", monospace"]),
-        ];
         const fontId = `rr-f-font-${nextFieldId++}`;
         const fontDesc = el("div", { class: "rr-muted-sm", text: `${s.fontSize}px` });
         const padId = `rr-f-pad-${nextFieldId++}`;
@@ -620,10 +654,8 @@ export class ModalController {
             el("option", { value: "webgl2", selected: s.renderer === "webgl2", text: "Rust WASM + WebGL2 Instanced (Fastest)" }),
             el("option", { value: "canvas2d", selected: s.renderer === "canvas2d", text: "Rust WASM + Canvas2D Fallback" }),
           ), rendId),
-          this._settingRow("Font Family", "Uses local fonts with a monospace fallback", el("select", {
-            id: familyId, class: "rr-select", "aria-label": "Terminal font family",
-            onChange: ev => onUpdate({ fontFamily: ev.target.value }),
-          }, ...families.map(([text, value]) => el("option", { text, value, selected: s.fontFamily === value }))), familyId),
+          this._settingRow("Font Family", "Uses local fonts with a monospace fallback",
+            fontPicker(familyId, s.fontFamily, onUpdate), familyId),
           this._settingRow("Font Size", fontDesc, el("input", {
             id: fontId,
             type: "range",

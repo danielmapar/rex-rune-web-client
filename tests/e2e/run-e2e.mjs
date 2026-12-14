@@ -225,10 +225,12 @@ const { port } = server.address();
 
 const webkit = process.argv.includes("--webkit");
 const firefox = process.argv.includes("--firefox");
-const workspaceOnly = firefox || process.argv.includes("--workspace");
+const workspaceOnly = process.argv.includes("--workspace");
 const browser = firefox ? await playwright.firefox.launch() : webkit ? await playwright.webkit.launch({
   executablePath: process.env.WEBKIT_EXECUTABLE_PATH,
-}) : await playwright.chromium.launch({
+}) : await playwright.chromium.launch(process.argv.includes("--chrome") ? {
+  channel: "chrome", headless: true, args: ["--enable-gpu", "--use-gl=angle", "--use-angle=gl", "--ozone-platform=x11"],
+} : {
   headless: true,
   args: ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
@@ -1527,7 +1529,7 @@ async function runChromiumSuites() {
     const touchCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
-      isMobile: true,
+      isMobile: !firefox,
     });
     const touchPage = await touchCtx.newPage();
     const touchErrors = [];
@@ -1698,7 +1700,7 @@ async function runChromiumSuites() {
 
 try {
   if (!process.argv.includes("--keyboard")) {
-    if (!webkit && !workspaceOnly) await runChromiumSuites();
+    if (!webkit && !firefox && !workspaceOnly) await runChromiumSuites();
     await runStep("Gateway slots isolate sockets, choices and close actions, and skip relay probes", () =>
       exerciseGatewaySlots(browser, port, { connections, probes, send: wsSendText }));
     await exerciseWorkspace(browser, port, runStep, assertZeroAxeViolations);
@@ -1714,7 +1716,7 @@ try {
     const iosCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
-      isMobile: true,
+      isMobile: !firefox,
     });
     const iosPage = await iosCtx.newPage();
     const iosErrors = [];

@@ -13,3 +13,21 @@ export async function discoverTargets(authorized, probe) {
   }
   return targets;
 }
+
+// Create once per authorized inventory, with immutable target records.
+// Keep successful and failed results briefly. Concurrent calls share a
+// pending check. Replacing the record invalidates it without a global cache.
+export function createTargetDiscovery(probe, ttlMs = 5000) {
+  if (!Number.isFinite(ttlMs) || ttlMs < 0 || ttlMs > 60000) throw new RangeError("Invalid probe TTL");
+  const cache = new WeakMap();
+  const cached = target => {
+    const hit = cache.get(target);
+    if (hit && performance.now() < hit.expires) return hit.result;
+    const entry = { expires: Infinity };
+    entry.result = Promise.resolve().then(() => probe(target))
+      .finally(() => { entry.expires = performance.now() + ttlMs; });
+    cache.set(target, entry);
+    return entry.result;
+  };
+  return authorized => discoverTargets(authorized, cached);
+}

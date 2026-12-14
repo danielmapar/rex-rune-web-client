@@ -66,7 +66,10 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const { port } = server.address();
 
-const browser = await playwright.chromium.launch({
+const hardware = process.argv.includes("--chrome");
+const browser = await playwright.chromium.launch(hardware ? {
+  channel: "chrome", headless: true, args: ["--enable-gpu", "--use-gl=angle", "--use-angle=gl", "--ozone-platform=x11"],
+} : {
   headless: true,
   args: [
     "--enable-webgl",
@@ -86,7 +89,14 @@ const ENGINES = [
   "restty",
 ];
 
-const TRIALS = 3;
+const TRIALS = hardware ? 7 : 3;
+
+function quartiles(rows, metrics) {
+  return Object.fromEntries(metrics.map(key => {
+    const values = rows.map(row => row[key]).sort((a, b) => a - b);
+    return [key, [values[1], values[3], values[5]]];
+  }));
+}
 
 async function runTrial(engineId, root) {
   buildRoot = root;
@@ -104,7 +114,8 @@ async function runTrial(engineId, root) {
 try {
   const results = [];
   const comparison = [];
-  for (const engineId of ENGINES) {
+  const engines = hardware ? ["rex-canvas2d", "rex-webgl2"] : ENGINES;
+  for (const engineId of engines) {
     const trials = [], prior = [];
     const compare = baselineRoot && engineId.startsWith("rex-");
     for (let t = 0; t < TRIALS; t++) {
@@ -118,7 +129,8 @@ try {
       const median = rows => Object.fromEntries(metrics.map(key =>
         [key, strictMedian(rows.map(row => row[key]), key)]));
       if (prior.concat(trials).some(t => t.b3_matches !== 250)) throw new Error("Incomplete search");
-      comparison.push({ engineId, baseline: median(prior), current: median(trials) });
+      comparison.push({ engineId, baseline: median(prior), current: median(trials),
+        ...(hardware ? { quartiles: { baseline: quartiles(prior, metrics), current: quartiles(trials, metrics) } } : {}) });
     }
 
     if (trials.length !== TRIALS) {
@@ -256,10 +268,19 @@ try {
     ]),
   };
 
+  let renderer = "ANGLE SwiftShader software WebGL2";
+  if (hardware) {
+    const page = await browser.newPage();
+    renderer = await page.evaluate(() => {
+      const gl = document.createElement("canvas").getContext("webgl2");
+      return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL);
+    });
+    await page.close();
+  }
   const out = {
     timestamp: new Date().toISOString(),
-    environment: "Headless Chromium (ANGLE SwiftShader software WebGL2)",
-    methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 3-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
+    environment: (hardware ? "Headless Chrome" : "Headless Chromium") + " (" + renderer + ")",
+    methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict " + TRIALS + "-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
     browser: browser.version(),
     ...(baselineRoot ? { comparison } : {}),
     bundleSizesKiB,
@@ -268,7 +289,7 @@ try {
     results,
     fuzzy,
   };
-  fs.writeFileSync(path.join(ROOT, "benchmarks/results.json"), JSON.stringify(out, null, 2) + "\n");
+  fs.writeFileSync(path.join(ROOT, hardware ? "benchmarks/hardware.json" : "benchmarks/results.json"), JSON.stringify(out, null, 2) + "\n");
   console.log(JSON.stringify(out, null, 2));
 } finally {
   await browser.close();

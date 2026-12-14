@@ -4,7 +4,7 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway using the Rex 1.0.1 API (revision 31).
 
-## What's new in web client 0.2.1
+## What's new in web client 0.2.2
 
 See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0) and [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1).
 
@@ -12,13 +12,13 @@ See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows
 - **Tabs and focus** — Right-click a tab to pin it to the toolbar, mute it or move it between sessions on that host. Drag tabs to reorder them, double-click to rename and middle-click to close. Title and status changes keep the selected tab visible. Switching apps closes context menus and clears the focus outline. Other dialogs stay open. Terminal escape sequences cannot write to the clipboard.
 - **Panes** — Hover a header for controls or choose **Reveal pane headers**. A single pane in a wide slot shares the slot header. Double-click a divider to restore a 50/50 split. Click **Zoomed** to bring back the other panes. Compact mode keeps floating edges visible. Copy Mode shows the selection style and pending keys, including on narrow screens.
 - **Activity** — Use **Ctrl+Shift+A**, then ↑/↓ to select a tab. Switch between **By session** and **By priority** with ←/→ or the sidebar buttons. Enter opens the same selection even after regrouping.
-- **Settings** — Search by control name, press Enter to jump to it, and choose a local monospace font or theme without leaving Settings. **Updates** checks the host's web manifest when opened. If a newer web client is deployed, **Reload to finish** reconnects the page. Local slots and selections reset.
+- **Settings** — Search by control name, press Enter to jump to it, and choose a local monospace font or theme without leaving Settings. Where the browser supports Local Font Access, **Show installed fonts** requests permission to list fonts on this device. Only the selected family is saved. **Updates** checks the host's web manifest when opened. If a newer web client is deployed, **Reload to finish** reconnects the page. Local slots and selections reset.
 
 The browser uses the host's authenticated HTTP/WebSocket gateway. Native display drivers, desktop window management, the Rune toolkit and desktop installer remain specific to the desktop app. The web client does not install software, scan a tailnet or run SSH in the browser.
 
 ## Gateway configuration
 
-The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target.
+The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target. To share concurrent probes, create a single `const discover = createTargetDiscovery(probe, 5000)` per authorized inventory and call `await discover(authorizedInventory)` for each request. Import the factory from the same module. Use immutable records and replace them when the endpoint changes. Set a timeout in the probe and rate-limit the gateway endpoint.
 
 For a Rex-only SSH gateway, an operator can run the optional [OpenSSH helper](scripts/forward-rex.mjs) on a Unix gateway host with Node.js. Configure a trusted SSH alias and host key first. Use an unused path in a private directory owned by the gateway user.
 
@@ -45,6 +45,10 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
 
 ## Browser benchmarks
 
+The [0.2.2 hardware run](benchmarks/hardware.json) compared 0.1.0 and 0.2.2 in Chrome 159 on an Intel Iris Xe. It alternated builds over seven trials per engine and records quartiles. The median CJK p99 dropped from 148.3 to 41.2 ms on Canvas2D and rose from 2.8 to 3.3 ms on WebGL2. Canvas2D still exceeded a 16.7 ms frame budget on slow frames. Four-pane bursts went from 9.8 to 12.9 ms on Canvas2D and from 15.6 to 15.5 ms on WebGL2. This machine had concurrent workloads. See [how to reproduce the measurements](RELEASE-COVERAGE.md#paired-desktop-gpu-timing).
+
+### Software rendering comparison for 0.2.1
+
 Run `npm run build` and `npm run bench` after installing the benchmark dependencies. To compare against an earlier built checkout, set `REX_BENCH_BASELINE` to its directory. The [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
 
 | Engine | Gzip KiB | 10 MiB parse | Parse + frame | TUI p99 | CJK p99 | Search 50k lines | Hits | Four panes, 100 bursts |
@@ -56,9 +60,9 @@ Run `npm run build` and `npm run bench` after installing the benchmark dependenc
 | ghostty-web@0.4 | 188.1 | 192 | 209.8 | 0.3 | 0.3 | 15.3 | 3 | 137.7 |
 | restty@0.3 | 839.9 | — | — | — | — | — | — | — |
 
-The [paired run](https://github.com/danielmapar/rex-rune-web-client/actions/runs/49401640271) alternated [0.1.0](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92) and [0.2.1](https://github.com/danielmapar/rex-rune-web-client/commit/d1d14bf) on one runner. For the mixed CJK redraws, the Canvas2D p99 fell from 94 to 26.7 ms while the WebGL2 p99 rose from 1.6 to 2.7 ms. The WebGL2 median held at 0.2 ms. These are submission timings on a software renderer. Hardware, fonts and system load can change them.
+The [paired run](https://github.com/danielmapar/rex-rune-web-client/actions/runs/49401640271) alternated [0.1.0](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92) and [0.2.1](https://github.com/danielmapar/rex-rune-web-client/commit/d1d14bf) on one runner. For the mixed CJK redraws, the Canvas2D p99 fell from 94 to 26.7 ms while the WebGL2 p99 rose from 1.6 to 2.7 ms. The WebGL2 median held at 0.2 ms. In the four-pane burst test, xterm DOM finished sooner than either Rex renderer. These are submission timings on a software renderer. Hardware, fonts and system load can change them.
 
-The production web client totals **142.3 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. Timing starts before the first burst and ends on the first animation frame after all four terminals submit their draws. The median for all 32,000 lines was **27.1 ms**.
+The benchmarked 0.2.1 production build totals **142.3 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. Timing starts before the first burst and ends on the first animation frame after all four terminals submit their draws. The median for all 32,000 lines was **27.1 ms**.
 
 - Parse + frame and the four-pane burst test include a final animation frame. The TUI and CJK columns measure each engine's submit or callback API. Those APIs can defer drawing. A separate synchronous 1-pixel WebGL2 readback took 78.3 ms at the median on SwiftShader.
 - The search has 250 expected hits. The ghostty-web run retained only three. The restty wrapper acknowledged queued input before processing it, so completion times are unavailable.
@@ -74,7 +78,8 @@ npm run test:rust                       # cargo clippy -D warnings + cargo test 
 npm run test:unit                       # Node WASM + rev-31 schema + transport + security + memory bound unit tests
 npm run test:e2e                        # Chromium workspace, mobile, gateway and accessibility tests
 npm run test:e2e -- --webkit            # WebKit workspace and mobile keyboard tests
-npm run test:e2e -- --firefox           # Firefox workspace tests
+npm run test:e2e -- --firefox           # Firefox workspace and mobile keyboard tests
+npm run test:e2e -- --chrome            # Optional installed Chrome on Linux with ANGLE OpenGL
 (cd benchmarks && npm ci) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
 ```
 
@@ -111,7 +116,7 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it checks the size and SHA-256 digest of the entry point, version module, workspace, transport, stylesheet and WASM against the manifest before offering a reload. This detects a partial deployment of those assets. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. A changed file list needs a normal reload after the host finishes deploying. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
 

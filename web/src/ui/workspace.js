@@ -833,12 +833,13 @@ export class RexRuneWorkspace {
       onChoice: (title, choices) => {
         if (this.connState !== "connected" || this.slots.selected !== this ||
             document.hidden || !this.windowFocused || !document.hasFocus()) return null;
-        return this.choose("Gateway · " + title, choices);
+        return this.choose("Gateway · " + title, choices, { gateway: true });
       },
       onState: (st, detail, meta = {}) => {
         this.connState = st;
         this.connDetail = detail || "";
         if (st !== "connected") {
+          if (this._gatewayPrompt) this.palette.close();
           this._resetInput();
           this._expirePasteModal(null);
         }
@@ -5470,13 +5471,14 @@ export class RexRuneWorkspace {
 
   // Single-choice prompts from the embedding host use the same keyboard and
   // resize behavior as the switcher. Choice IDs remain opaque to the terminal.
-  choose(title, choices) {
+  choose(title, choices, { gateway = false } = {}) {
     const slot = this.slots.selected;
     if (!slot?.active || slot.slotClosed || slot.modals.isOpen() || slot.palette.isOpen() ||
         slot.inlineRenameWindowId || !Array.isArray(choices) || !choices.length) return Promise.resolve(null);
     slot.ctxMenu.close();
     slot._resetInput();
     return new Promise(resolve => {
+      slot._gatewayPrompt = gateway;
       slot.palette.open({
         title: sanitizeDisplayText(title, "Choose an option"),
         placeholder: "Filter choices…",
@@ -5484,6 +5486,7 @@ export class RexRuneWorkspace {
           label: sanitizeDisplayText(label, "Option"), category: "Choice", action: () => resolve(id),
         })),
         onClose: () => {
+          slot._gatewayPrompt = false;
           slot._restoreTerminalFocus();
           // An activation closes the palette just before its action runs.
           queueMicrotask(() => resolve(null));

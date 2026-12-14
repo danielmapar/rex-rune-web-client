@@ -128,11 +128,23 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       await page.route("**/dist/manifest.json", route => route.fulfill({ json: {
         ...JSON.parse(fs.readFileSync(new URL("../../dist/manifest.json", import.meta.url))), version: "0.10.0",
       }}));
+      await page.evaluate(() => {
+        window.fontQueries = 0;
+        window.queryLocalFonts = async () => {
+          window.fontQueries++;
+          return [{ family: "Fixture Mono" }, { family: "Fixture Mono" }];
+        };
+      });
       await page.click('[data-rr-ctl="settings-btn"]');
       const search = page.getByRole("searchbox", { name: "Find a setting" });
       await search.fill("font family");
       await search.press("Enter");
       const picker = page.getByLabel("Terminal font family");
+      assert.equal(await page.evaluate(() => window.fontQueries), 0);
+      await page.getByRole("button", { name: "Show installed fonts" }).click();
+      await picker.selectOption({ label: "Fixture Mono" });
+      assert.equal(await picker.locator("option", { hasText: "Fixture Mono" }).count(), 1);
+      assert.equal(await picker.inputValue(), '"Fixture Mono", monospace');
       await picker.selectOption({ label: "DejaVu Sans Mono" });
       await page.setViewportSize({ width: 390, height: 600 });
       assert.equal(await picker.inputValue(), "DejaVu Sans Mono, monospace");

@@ -1,0 +1,267 @@
+{
+  "timestamp": "2026-12-14T22:03:52.130Z",
+  "environment": "Headless Chrome (ANGLE (Intel, Mesa Intel(R) Iris(R) Xe Graphics (ADL GT2), OpenGL ES 3.2))",
+  "methodology": "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 7-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
+  "browser": "159.0.8154.58",
+  "comparison": [
+    {
+      "engineId": "rex-canvas2d",
+      "baseline": {
+        "b1_parse_ms": 143.1,
+        "b1_render_raf_ms": 148.8,
+        "b2_submit_p99_ms": 4.1,
+        "b3_search50k_ms": 8.3,
+        "b4_4pane_total_ms": 9.8,
+        "b5_cjk_submit_p50_ms": 3.4,
+        "b5_cjk_submit_p99_ms": 148.3
+      },
+      "current": {
+        "b1_parse_ms": 112.8,
+        "b1_render_raf_ms": 124.1,
+        "b2_submit_p99_ms": 4.3,
+        "b3_search50k_ms": 11.4,
+        "b4_4pane_total_ms": 12.9,
+        "b5_cjk_submit_p50_ms": 1.7,
+        "b5_cjk_submit_p99_ms": 41.2
+      },
+      "quartiles": {
+        "baseline": {
+          "b1_parse_ms": [
+            106.6,
+            143.1,
+            167.2
+          ],
+          "b1_render_raf_ms": [
+            115.7,
+            148.8,
+            178.2
+          ],
+          "b2_submit_p99_ms": [
+            3.2,
+            4.1,
+            5.2
+          ],
+          "b3_search50k_ms": [
+            8.1,
+            8.3,
+            11.6
+          ],
+          "b4_4pane_total_ms": [
+            9.3,
+            9.8,
+            14.8
+          ],
+          "b5_cjk_submit_p50_ms": [
+            3.2,
+            3.4,
+            3.4
+          ],
+          "b5_cjk_submit_p99_ms": [
+            112.4,
+            148.3,
+            172.9
+          ]
+        },
+        "current": {
+          "b1_parse_ms": [
+            92.5,
+            112.8,
+            160
+          ],
+          "b1_render_raf_ms": [
+            96.2,
+            124.1,
+            166.6
+          ],
+          "b2_submit_p99_ms": [
+            3.6,
+            4.3,
+            4.8
+          ],
+          "b3_search50k_ms": [
+            7,
+            11.4,
+            11.9
+          ],
+          "b4_4pane_total_ms": [
+            9.3,
+            12.9,
+            15.8
+          ],
+          "b5_cjk_submit_p50_ms": [
+            1.4,
+            1.7,
+            1.9
+          ],
+          "b5_cjk_submit_p99_ms": [
+            37.6,
+            41.2,
+            48.8
+          ]
+        }
+      }
+    },
+    {
+      "engineId": "rex-webgl2",
+      "baseline": {
+        "b1_parse_ms": 157.7,
+        "b1_render_raf_ms": 159.1,
+        "b2_submit_p99_ms": 0.3,
+        "b3_search50k_ms": 11.5,
+        "b4_4pane_total_ms": 15.6,
+        "b5_cjk_submit_p50_ms": 0.5,
+        "b5_cjk_submit_p99_ms": 2.8
+      },
+      "current": {
+        "b1_parse_ms": 153,
+        "b1_render_raf_ms": 154.6,
+        "b2_submit_p99_ms": 0.4,
+        "b3_search50k_ms": 8.2,
+        "b4_4pane_total_ms": 15.5,
+        "b5_cjk_submit_p50_ms": 0.4,
+        "b5_cjk_submit_p99_ms": 3.3
+      },
+      "quartiles": {
+        "baseline": {
+          "b1_parse_ms": [
+            134.6,
+            157.7,
+            173.8
+          ],
+          "b1_render_raf_ms": [
+            136,
+            159.1,
+            177.3
+          ],
+          "b2_submit_p99_ms": [
+            0.2,
+            0.3,
+            0.3
+          ],
+          "b3_search50k_ms": [
+            8.3,
+            11.5,
+            12.7
+          ],
+          "b4_4pane_total_ms": [
+            10.1,
+            15.6,
+            18.6
+          ],
+          "b5_cjk_submit_p50_ms": [
+            0.4,
+            0.5,
+            0.5
+          ],
+          "b5_cjk_submit_p99_ms": [
+            2.3,
+            2.8,
+            5
+          ]
+        },
+        "current": {
+          "b1_parse_ms": [
+            136.6,
+            153,
+            165.5
+          ],
+          "b1_render_raf_ms": [
+            138.5,
+            154.6,
+            166.9
+          ],
+          "b2_submit_p99_ms": [
+            0.3,
+            0.4,
+            0.9
+          ],
+          "b3_search50k_ms": [
+            6.9,
+            8.2,
+            12
+          ],
+          "b4_4pane_total_ms": [
+            7.3,
+            15.5,
+            20.6
+          ],
+          "b5_cjk_submit_p50_ms": [
+            0.3,
+            0.4,
+            0.5
+          ],
+          "b5_cjk_submit_p99_ms": [
+            2.6,
+            3.3,
+            3.5
+          ]
+        }
+      }
+    }
+  ],
+  "bundleSizesKiB": {
+    "rex_rune_wasm.wasm standalone": 50.6,
+    "rex-rune-wasm engine (WebGL2: WASM + Bridge + WebGL2)": 62,
+    "rex-rune-wasm engine (Canvas2D fallback dependency set)": 65.8,
+    "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": 142.8,
+    "xterm@6.0 DOM + Search + CSS (engine only)": 101.2,
+    "xterm@6.0 + WebGL2 + Search + CSS (engine only)": 136.2,
+    "ghostty-web@0.4 (JS with embedded libghostty WASM, engine only)": 188.1,
+    "restty@0.3 (imported xterm.js + 4 transitive chunks, engine only)": 839.9
+  },
+  "workspace": {
+    "slots": 4,
+    "renderer": "canvas2d",
+    "bursts": 100,
+    "linesPerBurstPerSlot": 80,
+    "trials": 7,
+    "outputThroughNextFrameMs": 43.3
+  },
+  "results": [
+    {
+      "engine": "rex-rune-wasm (canvas2d)",
+      "trials": 7,
+      "initMs": 19.4,
+      "b1_parse_ms": 112.8,
+      "b1_parse_MiBps": 88.8,
+      "b1_render_raf_ms": 124.1,
+      "b1_render_raf_MiBps": 80.7,
+      "b1_render_raf_MBps": 84.7,
+      "b2_submit_p50_ms": 1.6,
+      "b2_submit_p99_ms": 4.3,
+      "b2_raster_sync_p50_ms": null,
+      "b3_search50k_ms": 11.4,
+      "b3_matches": 250,
+      "b4_4pane_total_ms": 12.9,
+      "b4_4pane_p99_ms": 0.1,
+      "b5_cjk_submit_p50_ms": 1.7,
+      "b5_cjk_submit_p99_ms": 41.2
+    },
+    {
+      "engine": "rex-rune-wasm (webgl2)",
+      "trials": 7,
+      "initMs": 68,
+      "b1_parse_ms": 153,
+      "b1_parse_MiBps": 65.5,
+      "b1_render_raf_ms": 154.6,
+      "b1_render_raf_MiBps": 64.8,
+      "b1_render_raf_MBps": 68,
+      "b2_submit_p50_ms": 0.1,
+      "b2_submit_p99_ms": 0.4,
+      "b2_raster_sync_p50_ms": 1.1,
+      "b3_search50k_ms": 8.2,
+      "b3_matches": 250,
+      "b4_4pane_total_ms": 15.5,
+      "b4_4pane_p99_ms": 0.1,
+      "b5_cjk_submit_p50_ms": 0.4,
+      "b5_cjk_submit_p99_ms": 3.3
+    }
+  ],
+  "fuzzy": {
+    "items": 10000,
+    "jsMs": 11.5,
+    "wasmMs": 103.8,
+    "jsHits": 6229,
+    "wasmHits": 6229
+  }
+}

@@ -115,7 +115,6 @@ test("a mixed deployment cannot offer a reload and paths in the manifest cannot 
   const dir = new URL("../../dist/", import.meta.url);
   const manifest = JSON.parse(fs.readFileSync(new URL("manifest.json", dir)));
   manifest.version = "999.0.0";
-  manifest.files["../unexpected"] = manifest.files["updates.js"];
   const paths = [];
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     assert.equal(opts.redirect, "error");
@@ -125,7 +124,24 @@ test("a mixed deployment cannot offer a reload and paths in the manifest cannot 
     return new Response(fs.readFileSync(new URL(url.pathname.slice("/assets/".length), dir)));
   });
   assert.equal(await deployedVersion("/assets/manifest.json"), manifest.version);
-  manifest.files["updates.js"].sha256 = "0".repeat(64);
+  assert.equal(paths.length, 1 + Object.keys(manifest.files).length);
+  manifest.files["ui/slots.js"].sha256 = "0".repeat(64);
   await assert.rejects(deployedVersion("/assets/manifest.json"), /digest mismatch/);
+  manifest.files["../unexpected"] = manifest.files["updates.js"];
+  await assert.rejects(deployedVersion("/assets/manifest.json"), /Unexpected deployment file/);
   assert.ok(paths.every(name => name.startsWith("/assets/")));
+});
+
+test("gateway probe cache coalesces calls and respects inventory changes", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let probes = 0;
+  const discover = createTargetDiscovery(async () => { probes++; return true; });
+  const first = { id: "one" };
+  await Promise.all([discover([first]), discover([first])]);
+  await discover([first]);
+  assert.equal(probes, 1);
+  assert.deepEqual(await discover([]), []);
+  await discover([{ ...first }]);
+  assert.equal(probes, 2);
+  assert.throws(() => createTargetDiscovery(() => true, -1));
 });

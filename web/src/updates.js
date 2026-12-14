@@ -1,6 +1,31 @@
 // The build checks this value against package.json. Compare the running code
 // with the host's deployment, never with the desktop project's releases.
-export const CLIENT_VERSION = "0.2.1";
+export const CLIENT_VERSION = "0.2.2";
+
+// Single source for the build inputs and the runtime integrity check.
+export const DEPLOYMENT_FILES = Object.freeze([
+  "updates.js",
+  "rex_rune_wasm.wasm",
+  "wasm-bridge.js",
+  "renderer-webgl2.js",
+  "renderer-canvas2d.js",
+  "rex-schema.js",
+  "protocol.js",
+  "transport.js",
+  "themes.js",
+  "keymap.js",
+  "rex-rune-client.js",
+  "rex-rune.css",
+  "ui/dom.js",
+  "ui/context-menu.js",
+  "ui/palette.js",
+  "ui/activity.js",
+  "ui/modals.js",
+  "ui/keybar.js",
+  "ui/terminal-input.js",
+  "ui/slots.js",
+  "ui/workspace.js",
+]);
 
 export async function deployedVersion(manifestUrl) {
   const url = new URL(manifestUrl, location.href);
@@ -15,8 +40,10 @@ export async function deployedVersion(manifestUrl) {
   if (isUpgrade(data.version)) {
     // Check the deployed build before offering a reload. Only read known
     // public asset names, never URLs or arbitrary paths from a manifest.
-    await Promise.all(["rex-rune-client.js", "updates.js", "ui/workspace.js", "transport.js",
-      "rex-rune.css", "rex_rune_wasm.wasm"].map(async name => {
+    if (!globalThis.crypto?.subtle) throw new Error("Update checks require a secure context");
+    const unexpected = Object.keys(data.files).some(name => name !== "LICENSE" && !DEPLOYMENT_FILES.includes(name));
+    if (unexpected) throw new Error("Unexpected deployment file");
+    await Promise.all(DEPLOYMENT_FILES.map(async name => {
       const file = data.files[name];
       if (!/^[a-f0-9]{64}$/.test(file?.sha256) || !Number.isSafeInteger(file?.bytes) ||
           file.bytes <= 0 || file.bytes > 8 * 1024 * 1024) throw new Error("Invalid deployment asset");

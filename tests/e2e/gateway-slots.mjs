@@ -63,6 +63,14 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       assert.ok(c.messages.some(m => m.method === "server.version"));
       assert.deepEqual(c.messages.filter(m => /close|destroy|kill/.test(m.method || "")), []);
     }
+    // A server disconnect must withdraw its prompt without answering it on
+    // a replacement connection. Close code 1000 suppresses reconnect.
+    send(driver.socket, { ...prompt, id: "interrupted" });
+    const option = page.getByText("First project", { exact: true });
+    await option.waitFor();
+    driver.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+    await option.waitFor({ state: "hidden" });
+    assert.equal(replies(driver).length, 1);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

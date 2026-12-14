@@ -1,0 +1,5 @@
+FROM mcr.microsoft.com/playwright:v1.64.1-noble
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends openssh-server python3 && mkdir -p /run/sshd
+RUN mkdir /run/rex-test
+WORKDIR /project
+CMD ["python3", "tests/integration/rex-ssh.py"]

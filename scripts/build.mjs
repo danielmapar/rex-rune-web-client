@@ -4,7 +4,7 @@
 // verifies SHA-256 read-back inside staging BEFORE touching dist/, then swaps atomically
 // with rollback protection so a rename failure can never leave dist/ missing.
 
-import { CLIENT_VERSION } from "../web/src/updates.js";
+import { CLIENT_VERSION, DEPLOYMENT_FILES } from "../web/src/updates.js";
 import { transformSync } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,29 +29,9 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 
 if (pkg.version !== CLIENT_VERSION) throw new Error("Web client version mismatch");
 
-const filesToCopy = [
-  [path.join(ROOT, "web/src/updates.js"), "updates.js"],
-  [WASM_SRC, "rex_rune_wasm.wasm"],
-  [path.join(ROOT, "web/src/wasm-bridge.js"), "wasm-bridge.js"],
-  [path.join(ROOT, "web/src/renderer-webgl2.js"), "renderer-webgl2.js"],
-  [path.join(ROOT, "web/src/renderer-canvas2d.js"), "renderer-canvas2d.js"],
-  [path.join(ROOT, "web/src/rex-schema.js"), "rex-schema.js"],
-  [path.join(ROOT, "web/src/protocol.js"), "protocol.js"],
-  [path.join(ROOT, "web/src/transport.js"), "transport.js"],
-  [path.join(ROOT, "web/src/themes.js"), "themes.js"],
-  [path.join(ROOT, "web/src/keymap.js"), "keymap.js"],
-  [path.join(ROOT, "web/src/rex-rune-client.js"), "rex-rune-client.js"],
-  [path.join(ROOT, "web/src/rex-rune.css"), "rex-rune.css"],
-  [path.join(ROOT, "web/src/ui/dom.js"), "ui/dom.js"],
-  [path.join(ROOT, "web/src/ui/context-menu.js"), "ui/context-menu.js"],
-  [path.join(ROOT, "web/src/ui/palette.js"), "ui/palette.js"],
-  [path.join(ROOT, "web/src/ui/activity.js"), "ui/activity.js"],
-  [path.join(ROOT, "web/src/ui/modals.js"), "ui/modals.js"],
-  [path.join(ROOT, "web/src/ui/keybar.js"), "ui/keybar.js"],
-  [path.join(ROOT, "web/src/ui/terminal-input.js"), "ui/terminal-input.js"],
-  [path.join(ROOT, "web/src/ui/slots.js"), "ui/slots.js"],
-  [path.join(ROOT, "web/src/ui/workspace.js"), "ui/workspace.js"],
-];
+const filesToCopy = DEPLOYMENT_FILES.map(name => [
+  name === "rex_rune_wasm.wasm" ? WASM_SRC : path.join(ROOT, "web/src", name), name,
+]);
 
 const manifest = {
   package: pkg.name,

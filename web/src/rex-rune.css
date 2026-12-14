@@ -1170,3 +1170,5 @@
 }
 .rr-pins .rr-pin:focus-visible { outline: 2px solid var(--rr-accent); outline-offset: -2px; }
 .rr-pins .rr-pin { box-sizing: border-box; }
+
+.rr-font-picker { display: grid; gap: 6px; min-width: 0; max-width: 100%; }
