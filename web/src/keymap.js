@@ -1,4 +1,4 @@
-// Rex Rune 0.19.0 Keyboard Shortcut Map & Rebinding Engine.
+// Rex Rune Web Keyboard Shortcut Map & Rebinding Engine.
 // Supports Linux/Windows (Ctrl) + macOS (Cmd) ergonomics plus browser-safe alternatives
 // for shortcuts browsers reserve in non-fullscreen tabs (e.g. Ctrl+Alt+T / Ctrl+Alt+N).
 

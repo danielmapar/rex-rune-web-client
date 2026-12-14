@@ -1,4 +1,4 @@
-// Rex Rune 0.19.0 Activity Center & Notification Engine.
+// Rex Rune Web Activity Center & Notification Engine.
 // Tracks OSC 7501 program activity, OSC 9;4 progress bars, and terminal BEL per block/tab.
 // Follows Rex Rune's "Quiet when healthy" rule: attention chip surfaces ONLY unmuted off-screen
 // tabs that need input ("needs you") or failed ("error").

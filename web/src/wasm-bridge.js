@@ -36,51 +36,37 @@ export const COPY_ACT_SEARCH_NEXT = 6;
 export const COPY_ACT_EXITED = 7;
 export const MAX_IO_BYTES = 8 * 1024 * 1024;
 
-let cachedModulePromise = null;
+// Share compilation across slots, never the mutable terminal state or linear memory.
+// Keep only the last URL so callers cannot grow a permanent module cache.
+let cached;
 
-/**
- * Instantiates rex_rune_wasm.wasm from a URL, ArrayBuffer, or Uint8Array.
- */
+async function compileUrl(url) {
+  const response = await fetch(url, { credentials: "same-origin" });
+  if (!response.ok) throw new Error("Failed to fetch WASM (" + response.status + ")");
+  if (typeof WebAssembly.compileStreaming === "function" &&
+      response.headers.get("content-type")?.toLowerCase() === "application/wasm") {
+    return WebAssembly.compileStreaming(response);
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
 export async function loadRexRuneWasm(source) {
-  if (!source && cachedModulePromise) {
-    return cachedModulePromise;
-  }
-  const create = async () => {
-    let instance;
-    if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
-      const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
-      ({ instance } = await WebAssembly.instantiate(bytes, {}));
-    } else {
-      const url = typeof source === "string" ? source : "./rex_rune_wasm.wasm";
-      if (typeof WebAssembly.instantiateStreaming === "function") {
-        try {
-          const resp = await fetch(url, { credentials: "same-origin" });
-          if (!resp.ok) throw new Error(`Failed to fetch ${url} (${resp.status})`);
-          ({ instance } = await WebAssembly.instantiateStreaming(resp, {}));
-        } catch {
-          const resp = await fetch(url, { credentials: "same-origin" });
-          if (!resp.ok) throw new Error(`Failed to fetch ${url} (${resp.status})`);
-          const bytes = await resp.arrayBuffer();
-          ({ instance } = await WebAssembly.instantiate(bytes, {}));
-        }
-      } else {
-        const resp = await fetch(url, { credentials: "same-origin" });
-        if (!resp.ok) throw new Error(`Failed to fetch ${url} (${resp.status})`);
-        const bytes = await resp.arrayBuffer();
-        ({ instance } = await WebAssembly.instantiate(bytes, {}));
-      }
+  let module;
+  if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
+    module = await WebAssembly.compile(source);
+  } else {
+    const url = new URL(source || "./rex_rune_wasm.wasm", document.baseURI).href;
+    if (cached?.url !== url) {
+      const promise = compileUrl(url).catch(error => {
+        if (cached?.promise === promise) cached = null;
+        throw error;
+      });
+      cached = { url, promise };
     }
-    return new RexRuneWasm(instance.exports);
-  };
-
-  if (!source) {
-    cachedModulePromise = create().catch((err) => {
-      cachedModulePromise = null;
-      throw err;
-    });
-    return cachedModulePromise;
+    module = await cached.promise;
   }
-  return create();
+  const instance = await WebAssembly.instantiate(module, {});
+  return new RexRuneWasm(instance.exports);
 }
 
 export class RexRuneWasm {
@@ -267,6 +253,11 @@ export class RexRuneWasm {
     if (typeof this.ex.term_copy_mode_set_search_dir === "function") {
       this.ex.term_copy_mode_set_search_dir(handle, forward ? 1 : 0);
     }
+  }
+
+  copyModePending(handle) {
+    const bits = this.ex.term_copy_mode_pending(handle);
+    return String((bits & 0xffff) || "") + (bits & 0x10000 ? "g" : bits & 0x20000 ? "y" : "");
   }
 
   copyModeKey(handle, key, ctrl = false) {

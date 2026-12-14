@@ -2,6 +2,7 @@
 //
 // Transport contract:
 //   - setHandlers({ onState, onReady, onEvent, onBlockLifecycle, onOutput, onError })
+//   - fork() -> independent transport for another workspace slot (optional)
 //   - listTargets() -> Promise<Array<{ id, label, available }>>
 //   - connect(targetId)
 //   - disconnect()
@@ -16,6 +17,12 @@ import {
   encodeInputFrame,
 } from "./protocol.js";
 import { clampSplitRatio, getSessionId, getWindowId } from "./rex-schema.js";
+
+// Tailscale reports personal exit nodes too. Exclude only its exact relay tag.
+export function filterTargets(targets) {
+  return Array.isArray(targets) ? targets.filter(target => target?.id &&
+    ![target.Tags, target.tags].some(tags => Array.isArray(tags) && tags.includes("tag:mullvad-exit-node"))) : [];
+}
 
 /**
  * Resolves a gateway WebSocket base URL (relative path, http(s)://, or ws(s)://)
@@ -155,6 +162,10 @@ export class GatewayRexTransport {
     this.handlers = { ...this.handlers, ...handlers };
   }
 
+  fork() {
+    return new GatewayRexTransport({ targetsUrl: this.targetsUrl, wsBaseUrl: this.wsBaseUrl });
+  }
+
   async listTargets() {
     const resp = await fetch(this.targetsUrl, { credentials: "same-origin", cache: "no-store" });
     if (resp.status === 401 || resp.status === 403) {
@@ -166,7 +177,7 @@ export class GatewayRexTransport {
       throw new Error(`Targets request failed (${resp.status})`);
     }
     const data = await resp.json();
-    return Array.isArray(data?.targets) ? data.targets : [];
+    return filterTargets(data?.targets);
   }
 
   /**
@@ -412,6 +423,7 @@ export class MockRexTransport {
     this._seedTarget("workstation");
     this._seedTarget("builder-01");
     this.activeTarget = "workstation";
+    this.connectSeq = 0;
     this.subscribed = new Set();
     this.enc = new TextEncoder();
   }
@@ -477,15 +489,23 @@ export class MockRexTransport {
     this.handlers = { ...this.handlers, ...handlers };
   }
 
+  fork() {
+    const peer = new MockRexTransport();
+    peer.targets = this.targets;
+    return peer;
+  }
+
   async listTargets() {
     return this.targets.map((t) => ({ ...t }));
   }
 
   connect(targetId) {
+    const seq = ++this.connectSeq;
     this.activeTarget = targetId || "workstation";
     this.subscribed.clear();
     this.handlers.onState("connecting");
     queueMicrotask(() => {
+      if (seq !== this.connectSeq) return;
       this.handlers.onState("connected");
       this.handlers.onReady({
         client_id: this.clientId,
@@ -497,6 +517,7 @@ export class MockRexTransport {
   }
 
   disconnect() {
+    this.connectSeq++;
     this.subscribed.clear();
   }
 
@@ -511,8 +532,10 @@ export class MockRexTransport {
   subscribe(_sessionId, blockIds) {
     for (const id of blockIds) {
       if (!this.subscribed.has(id)) {
+        const seq = this.connectSeq;
         this.subscribed.add(id);
         queueMicrotask(() => {
+          if (seq !== this.connectSeq || !this.subscribed.has(id)) return;
           this._emit(
             id,
             `\x1b]133;A\x07\x1b[1;38;2;88;166;255mrex-rune-web\x1b[0m \x1b[32m[${id}]\x1b[0m \x1b[90m~/projects/rex-rune-web-client\x1b[0m\r\n$ `,

@@ -1,4 +1,4 @@
-// Rex Rune 0.19.0 Curated Theme Catalog (Midnight default + 17 dark & light palettes)
+// Rex Rune Web Curated Theme Catalog (Midnight default + 17 dark & light palettes)
 // plus Ghostty / JSON theme import support.
 
 export const REX_THEMES = [

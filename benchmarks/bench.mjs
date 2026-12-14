@@ -135,6 +135,45 @@ try {
     });
   }
 
+  // Include actual browser layout, independent WASM instances and output routing.
+  const slotTimes = [];
+  for (let trial = 0; trial < TRIALS; trial++) {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    try {
+      const page = await ctx.newPage();
+      await page.addInitScript(() => {
+        localStorage.setItem("rex-rune-web.settings.v1", JSON.stringify({ renderer: "canvas2d", sidebarOpen: false }));
+      });
+      await page.goto(`http://127.0.0.1:${port}/web/standalone/index.html`);
+      await page.waitForSelector(".rr-pane-canvas");
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        for (const target of ["builder-01", "workstation", "builder-01"]) app.slots.add(app, target);
+      });
+      await page.waitForFunction(() => document.querySelectorAll(".rr-slot .rr-pane-canvas").length === 4);
+      slotTimes.push(await page.evaluate(async () => {
+        const slots = window.__rexRuneApp.slots.items;
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const send = () => {
+          for (const slot of slots) {
+            const pane = slot.panes.get(slot.focusedBlockId);
+            if (!pane.mounted || !pane.renderer?.ctx) throw new Error("Incomplete slot");
+            slot._handlePtyOutput(pane.blockId, bytes);
+          }
+        };
+        const bytes = new TextEncoder().encode("slot output\r\n".repeat(80));
+        send();
+        await frame();
+        const start = performance.now();
+        for (let i = 0; i < 100; i++) send();
+        await frame();
+        if (slots.some(slot => slot.panes.get(slot.focusedBlockId).dirty)) throw new Error("Slot did not paint");
+        return performance.now() - start;
+      }));
+    } finally {
+      await ctx.close();
+    }
+  }
   const fCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const fPage = await fCtx.newPage();
   await fPage.goto(`http://127.0.0.1:${port}/benchmarks/bench.html`, { waitUntil: "networkidle" });
@@ -169,23 +208,8 @@ try {
       "web/src/renderer-canvas2d.js",
     ]),
     "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": gzipSizeKiB([
-      "target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm",
-      "web/src/wasm-bridge.js",
-      "web/src/renderer-webgl2.js",
-      "web/src/renderer-canvas2d.js",
-      "web/src/rex-schema.js",
-      "web/src/protocol.js",
-      "web/src/transport.js",
-      "web/src/themes.js",
-      "web/src/keymap.js",
-      "web/src/rex-rune-client.js",
-      "web/src/rex-rune.css",
-      "web/src/ui/dom.js",
-      "web/src/ui/context-menu.js",
-      "web/src/ui/palette.js",
-      "web/src/ui/activity.js",
-      "web/src/ui/modals.js",
-      "web/src/ui/workspace.js",
+      ...Object.keys(JSON.parse(fs.readFileSync(path.join(ROOT, "dist/manifest.json"), "utf8")).files)
+        .map(name => "dist/" + name),
     ]),
     "xterm@6.0 DOM + Search + CSS (engine only)": gzipSizeKiB([
       "benchmarks/node_modules/@xterm/xterm/lib/xterm.mjs",
@@ -216,6 +240,8 @@ try {
     methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 3-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
     browser: browser.version(),
     bundleSizesKiB,
+    workspace: { slots: 4, renderer: "canvas2d", bursts: 100, linesPerBurstPerSlot: 80, trials: TRIALS,
+      outputThroughNextFrameMs: +strictMedian(slotTimes, "slots.outputThroughNextFrameMs").toFixed(2) },
     results,
     fuzzy,
   };

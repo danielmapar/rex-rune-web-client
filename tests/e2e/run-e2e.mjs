@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Comprehensive Headless Chromium E2E + axe-core Accessibility Suite for rex-rune-web-client.
-// Exercises every Rex Rune 0.19.0 feature and every Round 1 regression guard end-to-end.
+// Exercises browser workflows and regression guards end-to-end.
 
+import { exerciseWorkspace } from "./workspace.mjs";
 import { exerciseKeyboard } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -205,7 +206,9 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const { port } = server.address();
 
 const webkit = process.argv.includes("--webkit");
-const browser = webkit ? await playwright.webkit.launch({
+const firefox = process.argv.includes("--firefox");
+const workspaceOnly = firefox || process.argv.includes("--workspace");
+const browser = firefox ? await playwright.firefox.launch() : webkit ? await playwright.webkit.launch({
   executablePath: process.env.WEBKIT_EXECUTABLE_PATH,
 }) : await playwright.chromium.launch({
   headless: true,
@@ -1668,8 +1671,11 @@ async function runChromiumSuites() {
 }
 
 try {
-  if (!webkit && !process.argv.includes("--keyboard")) await runChromiumSuites();
-  await runStep("13. Mobile terminal keyboard, viewport events, gestures, IME & settings", async () => {
+  if (!process.argv.includes("--keyboard")) {
+    if (!webkit && !workspaceOnly) await runChromiumSuites();
+    await exerciseWorkspace(browser, port, runStep, assertZeroAxeViolations);
+  }
+  if (!workspaceOnly) await runStep("13. Mobile terminal keyboard, viewport events, gestures, IME & settings", async () => {
     const desktop = await browser.newPage();
     await desktop.addInitScript(() => Object.defineProperty(navigator, "maxTouchPoints", { value: 5 }));
     await desktop.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`);

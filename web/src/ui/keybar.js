@@ -19,8 +19,8 @@ export function layoutOrder(settings) {
 }
 
 export class MobileKeyBar {
-  constructor({ getSettings, isKeyboardOpen, context, valid, send, paste, palette, toggle, restore, onVisibility }) {
-    Object.assign(this, { getSettings, isKeyboardOpen, context, valid, send, paste, palette, toggle, restore, onVisibility });
+  constructor({ getSettings, isSelected, isKeyboardOpen, context, valid, send, paste, palette, toggle, restore, onVisibility }) {
+    Object.assign(this, { getSettings, isSelected, isKeyboardOpen, context, valid, send, paste, palette, toggle, restore, onVisibility });
     this.el = el("div", { class: "rr-keybar", role: "group", "aria-label": "Terminal keys", hidden: true });
     this.media = [matchMedia("(pointer: coarse)"), matchMedia("(hover: none)")];
     this.mediaChanged = () => this.syncVisibility();
@@ -275,7 +275,7 @@ export class MobileKeyBar {
   syncVisibility() {
     const mode = this.getSettings().keyBarMode;
     const open = this.isKeyboardOpen();
-    const show = mode === "always" || (mode === "auto" && (this.coarse || open));
+    const show = this.isSelected() && (mode === "always" || (mode === "auto" && (this.coarse || open)));
     if (!show) {
       this.cancel();
       this.resetModifiers();

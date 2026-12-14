@@ -38,8 +38,9 @@ jobs:
         run: npm run build
       - name: Node WASM & protocol unit tests
         run: npm run test:unit
-      - name: Playwright Chromium E2E & axe-core audit
+      - name: Playwright browser E2E & axe-core audit
         run: |
-          npx playwright install --with-deps chromium webkit
+          npx playwright install --with-deps chromium webkit firefox
           npm run test:e2e
           npm run test:e2e -- --webkit
+          npm run test:e2e -- --firefox

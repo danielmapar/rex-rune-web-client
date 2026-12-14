@@ -1,6 +1,7 @@
 // Accessible Modal Suite: Settings (Interface / Terminal / Shortcuts / Notifications / About),
 // Listening Ports, Program Resume, Remote Directory Browser, Rename, Paste Confirm, and Close Confirm.
 
+import { CLIENT_VERSION, deployedVersion, isUpgrade } from "../updates.js";
 import { KEY_LAYOUT, CHARACTERS, layoutOrder } from "./keybar.js";
 import { el, icon, setChildren } from "./dom.js";
 import { REX_THEMES, parseGhosttyTheme } from "../themes.js";
@@ -447,7 +448,7 @@ export class ModalController {
     load(currentPath);
   }
 
-  openSettings({ getSettings, settings, serverInfo, getCustomThemes, customThemes, onUpdate, onAddCustomTheme, onClose }) {
+  openSettings({ getSettings, settings, serverInfo, manifestUrl, getCustomThemes, customThemes, onUpdate, onAddCustomTheme, onClose }) {
     const readSettings = typeof getSettings === "function" ? getSettings : () => settings;
     const readCustomThemes = typeof getCustomThemes === "function" ? getCustomThemes : () => (customThemes || []);
     let tab = "interface";
@@ -459,14 +460,24 @@ export class ModalController {
       ["keyboard", "Keyboard"],
       ["shortcuts", "Shortcuts"],
       ["notifications", "Notifications"],
+      ["updates", "Updates"],
       ["about", "About"],
     ];
 
+    const search = el("input", {
+      type: "search", class: "rr-input rr-settings-search", placeholder: "Find a setting…",
+      "aria-label": "Find a setting", autocomplete: "off",
+    });
+    const results = el("div", { class: "rr-settings-results", hidden: true });
+    const clearSearch = () => {
+      search.value = "";
+      results.hidden = true;
+      results.textContent = "";
+    };
     const renderTab = () => {
       this._clearRecorder();
-      const s = readSettings();
-      const extraThemes = readCustomThemes();
-
+      clearSearch();
+      bodyHost.scrollTop = 0;
       setChildren(navHost, ...tabs.map(([id, lbl]) => el("button", {
         type: "button",
         role: "tab",
@@ -481,6 +492,12 @@ export class ModalController {
       })));
       bodyHost.setAttribute("aria-labelledby", `rr-stab-${tab}`);
 
+      renderControls(tab, bodyHost);
+    };
+
+    const renderControls = (tab, bodyHost) => {
+      const s = readSettings();
+      const extraThemes = readCustomThemes();
       if (tab === "interface") {
         const allThemes = [...REX_THEMES, ...extraThemes];
         const themeId = `rr-f-theme-${nextFieldId++}`;
@@ -506,6 +523,7 @@ export class ModalController {
           el("option", { value: "compact", selected: s.density === "compact", text: "Compact" }),
         );
 
+        const outlineId = "rr-f-outline-" + nextFieldId++;
         const headersId = `rr-f-headers-${nextFieldId++}`;
         const headersSelect = el("select", {
           id: headersId,
@@ -552,6 +570,8 @@ export class ModalController {
           this._settingRow("Theme", "Rex Rune built-in palettes (Midnight default)", themeSelect, themeId),
           this._settingRow("Pane Density", "Comfortable cards or Compact 1px splits", densitySelect, densityId),
           this._settingRow("Pane Headers", "Show pane title & quick Split/Zoom/Close controls", headersSelect, headersId),
+          this._settingRow("Active Pane Outline", "Highlight the pane receiving keyboard input",
+            this._checkbox(outlineId, "Active pane outline", s.activePaneOutline !== false, v => onUpdate({ activePaneOutline: v })), outlineId),
           this._settingRow("Show Tab Numbers", "Display 1..9 shortcut badges on tabs", this._checkbox(tabNumId, "Show tab numbers", s.showTabNumbers, (v) => onUpdate({ showTabNumbers: v })), tabNumId),
           this._settingRow("Confirm Close", "Ask before closing panes/tabs (defaults to Keep running)", this._checkbox(confirmCloseId, "Confirm close", s.confirmClose, (v) => onUpdate({ confirmClose: v })), confirmCloseId),
           this._settingRow("UI Zoom", zoomDesc, zoomRange, zoomId),
@@ -575,6 +595,13 @@ export class ModalController {
         );
       } else if (tab === "terminal") {
         const rendId = `rr-f-rend-${nextFieldId++}`;
+        const familyId = "rr-f-family-" + nextFieldId++;
+        const families = [
+          ["Default", "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace"],
+          ["System monospace", "ui-monospace, monospace"],
+          ...["JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New"]
+            .map(name => [name, name + ", monospace"]),
+        ];
         const fontId = `rr-f-font-${nextFieldId++}`;
         const fontDesc = el("div", { class: "rr-muted-sm", text: `${s.fontSize}px` });
         const padId = `rr-f-pad-${nextFieldId++}`;
@@ -593,6 +620,10 @@ export class ModalController {
             el("option", { value: "webgl2", selected: s.renderer === "webgl2", text: "Rust WASM + WebGL2 Instanced (Fastest)" }),
             el("option", { value: "canvas2d", selected: s.renderer === "canvas2d", text: "Rust WASM + Canvas2D Fallback" }),
           ), rendId),
+          this._settingRow("Font Family", "Uses local fonts with a monospace fallback", el("select", {
+            id: familyId, class: "rr-select", "aria-label": "Terminal font family",
+            onChange: ev => onUpdate({ fontFamily: ev.target.value }),
+          }, ...families.map(([text, value]) => el("option", { text, value, selected: s.fontFamily === value }))), familyId),
           this._settingRow("Font Size", fontDesc, el("input", {
             id: fontId,
             type: "range",
@@ -705,11 +736,25 @@ export class ModalController {
             onUpdate({ desktopNotifications: v });
           }), deskId),
         );
+      } else if (tab === "updates") {
+        const status = el("p", { role: "status", text: manifestUrl ? "Checking deployment…" : "Updates are managed by the host." });
+        const reload = el("button", {
+          type: "button", class: "rr-btn primary", hidden: true, text: "Reload to finish",
+          onClick: () => location.reload(),
+        });
+        setChildren(bodyHost,
+          el("strong", { text: "Web client " + CLIENT_VERSION }), status, reload,
+          el("p", { class: "rr-muted-sm", text: "Reloading reconnects this page. Server sessions keep running. Local slots and selections will reset." }));
+        if (manifestUrl) deployedVersion(manifestUrl).then(version => {
+          const newer = isUpgrade(version);
+          status.textContent = newer ? "Version " + version + " is available." : "No newer version deployed.";
+          reload.hidden = !newer;
+        }).catch(() => { status.textContent = "Could not check for updates. Reopen Updates to retry."; });
       } else {
         setChildren(bodyHost,
           el("div", { class: "rr-about-card" },
             el("h3", { text: "Rex Rune Web Client" }),
-            el("p", { class: "rr-muted-sm", text: "High-speed Rust WebAssembly (+SIMD128) & Zero-Copy WebGL2 browser client with 1:1 Rex Rune 0.19.0 workflow parity." }),
+            el("p", { class: "rr-muted-sm", text: "Independent web client for Rex. Please report issues to danielmapar/rex-rune-web-client." }),
             el("dl", { class: "rr-kv" },
               el("dt", { text: "Engine" }), el("dd", { text: "rex-rune-core (Rust #![forbid(unsafe_code)]) + WebGL2 Instanced Atlas" }),
               el("dt", { text: "Rex Server" }), el("dd", { text: serverInfo?.serverVersion || "Connected" }),
@@ -721,11 +766,46 @@ export class ModalController {
       }
     };
 
+    // Index the actual controls so shortcuts and keyboard settings are searchable too.
+    const rows = ".rr-setting-row, .rr-setting-block";
+    let index;
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      if (!query) return clearSearch();
+      index ??= tabs.filter(([id]) => id !== "updates" && id !== "about").flatMap(([id, section]) => {
+        const scratch = el("div");
+        renderControls(id, scratch);
+        return [...scratch.querySelectorAll(rows)].map((row, position) => ({
+          id, position, section, label: row.querySelector(".rr-setting-lbl, .rr-field-lbl")?.textContent || "",
+        }));
+      });
+      const matches = index.filter(item => item.label.toLowerCase().includes(query));
+      results.hidden = false;
+      setChildren(results, ...matches.map(item => el("button", {
+        type: "button", class: "rr-list-btn", text: item.section + " · " + item.label,
+        onClick: () => {
+          tab = item.id;
+          renderTab();
+          const row = bodyHost.querySelectorAll(rows)[item.position];
+          row?.querySelector("button,input,select,textarea")?.focus();
+          row?.scrollIntoView({ block: "nearest" });
+        },
+      })), matches.length ? null : el("span", { class: "rr-muted-sm", text: "No matching settings" }));
+    });
+    search.addEventListener("keydown", ev => {
+      if (results.hidden) return;
+      if (ev.key === "Enter") results.querySelector("button")?.click();
+      else if (ev.key === "ArrowDown") results.querySelector("button")?.focus();
+      else if (ev.key === "Escape") clearSearch();
+      else return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     renderTab();
     const doneBtn = el("button", { type: "button", class: "rr-btn primary", text: "Done", onClick: () => this.close() });
     this._show(
       "Settings",
-      [el("div", { class: "rr-settings-layout" }, navHost, bodyHost)],
+      [search, results, el("div", { class: "rr-settings-layout" }, navHost, bodyHost)],
       [doneBtn],
       { wide: true, onClose },
     );

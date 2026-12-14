@@ -1,12 +1,14 @@
 {
   "name": "rex-rune-web-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
-  "description": "Ultra-fast Rust WebAssembly (+SIMD128) & Zero-Copy WebGL2 browser client for Superlogical Rex with 1:1 Rex Rune 0.19.0 parity.",
+  "description": "Independent Superlogical Rex web client with Rust WebAssembly, WebGL2 and Canvas2D, inspired by Rex Rune.",
   "files": [
     "dist/",
+    "scripts/forward-rex.mjs",
     "README.md",
+    "RELEASE-COVERAGE.md",
     "LICENSE"
   ],
   "exports": {

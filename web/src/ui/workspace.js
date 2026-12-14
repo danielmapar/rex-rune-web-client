@@ -1,4 +1,4 @@
-// Full Rex Rune 0.19.0 Workspace Orchestrator.
+// Full Rex Rune Web Workspace Orchestrator.
 // Combines Rust WASM SIMD128 VT core + Zero-Copy WebGL2 Instanced Renderer +
 // Rex 1.0.1 API Revision 31 transport + right-click menus, inline tab rename,
 // split & floating panes, Vim copy mode, scrollback search, Command Palette,
@@ -64,6 +64,8 @@ import { PaletteController } from "./palette.js";
 import { ActivityTracker } from "./activity.js";
 import { ModalController } from "./modals.js";
 import { TerminalInput } from "./terminal-input.js";
+import { WorkspaceSlots } from "./slots.js";
+import { filterTargets } from "../transport.js";
 import { MobileKeyBar } from "./keybar.js";
 
 const SETTINGS_STORAGE_KEY = "rex-rune-web.settings.v1";
@@ -106,6 +108,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   copyOnSelect: false,
   uiScale: 1.0,
   fontSize: 13.5,
+  fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace",
   lineHeight: 1.25,
   padding: 8,
   scrollback: 20_000,
@@ -161,7 +164,9 @@ function saveStoredSettings(settings) {
 }
 
 export class RexRuneWorkspace {
-  constructor(container, options = {}) {
+  constructor(container, options = {}, slots = new WorkspaceSlots(container), initialTarget = null) {
+    this.slots = slots;
+    this.windowFocused = document.hasFocus() && !document.hidden;
     this.container = container;
     this.options = options;
     this.transport = options.transport;
@@ -192,9 +197,10 @@ export class RexRuneWorkspace {
     this.subscribedBlockIds = new Set();
     this._utf8Enc = new TextEncoder();
 
-    this.settings = loadStoredSettings(options.initialSettings);
+    slots.settings ??= loadStoredSettings(options.initialSettings);
+    this.settings = { ...slots.settings };
     this.wasm = null;
-    this.disposed = false;
+    this.slotClosed = false;
     this.active = true;
 
     // Connection & Rex state.
@@ -203,7 +209,7 @@ export class RexRuneWorkspace {
     this.connGen = 0;
     this.gatewayManagedHydration = false;
     this.targets = [];
-    this.selectedTargetId = null;
+    this.selectedTargetId = initialTarget;
     this.myClientId = null;
     this.serverInfo = { serverVersion: "", apiRevision: 0 };
     this.sessions = [];
@@ -247,24 +253,36 @@ export class RexRuneWorkspace {
 
     this.activity = new ActivityTracker({
       onMuteChange: (mutedList) => {
-        this.settings.mutedTabs = mutedList;
-        saveStoredSettings(this.settings);
+        const settings = this.slots.settings;
+        settings.mutedByTarget = { ...settings.mutedByTarget, [this.selectedTargetId]: mutedList };
+        saveStoredSettings(settings);
+        for (const slot of this.slots.items) {
+          if (slot !== this && slot.selectedTargetId === this.selectedTargetId) {
+            slot.activity.loadMuted(mutedList);
+            slot._scheduleChromeRender();
+          }
+        }
       },
       onChange: () => {
         this._scheduleChromeRender();
         this._emitAttentionSummary();
       },
     });
-    this.activity.loadMuted(this.settings.mutedTabs);
 
     this._buildShell();
+    this.slots.register(this);
     this.ctxMenu = new ContextMenuController(this.rootEl);
     this.palette = new PaletteController(this.rootEl);
     this.modals = new ModalController(this.rootEl, () => this._resetInput());
 
     this._applySettingsToDom();
     this._bindGlobalEvents();
+    this._paintFocus();
     this._init();
+  }
+
+  _createSlot(host, transport, targetId) {
+    return new RexRuneWorkspace(host, { ...this.options, transport }, this.slots, targetId);
   }
 
   _buildShell() {
@@ -283,6 +301,27 @@ export class RexRuneWorkspace {
       },
     });
     this.sidebarBodyEl = el("div", { class: "rr-side-body" });
+    this.sidebarBodyEl.addEventListener("focusin", ev => {
+      if (ev.target.dataset.windowId) this.sidebarSelection = ev.target.dataset.windowId;
+    });
+    this.sidebarBodyEl.addEventListener("pointermove", ev => {
+      if (ev.pointerType !== "mouse" || ev.buttons || !(ev.movementX || ev.movementY)) return;
+      const row = ev.target.closest("button[data-window-id]");
+      if (row && this.sidebarBodyEl.contains(document.activeElement)) row.focus({ preventScroll: true });
+    });
+    this.sidebarBodyEl.addEventListener("keydown", ev => {
+      const rows = [...this.sidebarBodyEl.querySelectorAll("button[data-window-id]")];
+      if (!rows.length) return;
+      const i = rows.indexOf(ev.target);
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        this._groupActivity(ev.key === "ArrowLeft" ? "sessions" : "state");
+      } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(ev.key)) {
+        ev.preventDefault();
+        const next = ev.key === "Home" ? 0 : ev.key === "End" ? rows.length - 1 : i + (ev.key === "ArrowDown" ? 1 : -1);
+        rows[(next + rows.length) % rows.length].focus();
+      }
+    });
     this.sidebarEl = el(
       "aside",
       { class: "rr-sidebar", "aria-label": "Sessions and activity" },
@@ -313,6 +352,7 @@ export class RexRuneWorkspace {
     this.input = new TerminalInput(this);
     this.keyBar = new MobileKeyBar({
       getSettings: () => this.settings,
+      isSelected: () => this.slots.selected === this,
       isKeyboardOpen: () => this._keyboardVisible(),
       context: id => {
         this.input.stopRepeat();
@@ -326,7 +366,7 @@ export class RexRuneWorkspace {
         return this._inputContext();
       },
       valid: ctx => ctx?.field
-        ? this.active && !this.disposed && ctx.field === document.activeElement && ctx.epoch === this._inputEpoch
+        ? this.active && !this.slotClosed && ctx.field === document.activeElement && ctx.epoch === this._inputEpoch
         : this._validInput(ctx),
       send: key => key.text ? this._sendLiteral(key.text) : this._sendVirtualKey(key),
       paste: () => this._pasteFromClipboard(),
@@ -365,7 +405,7 @@ export class RexRuneWorkspace {
 
   _inputContext() {
     const target = document.activeElement;
-    if (!this.active || this.disposed || !this.wasm || document.hidden ||
+    if (!this.active || this.slotClosed || this.slots.selected !== this || !this.wasm || document.hidden ||
         this.modals.isOpen() || this.palette.isOpen() || this.ctxMenu.isOpen() || this.inlineRenameWindowId ||
         (target && target !== this.imeEl && (target.isContentEditable || target.matches("input,textarea,select,[role=textbox]")))) return null;
     const pane = this.panes.get(this.focusedBlockId);
@@ -403,16 +443,16 @@ export class RexRuneWorkspace {
   }
 
   _restoreTerminalFocus() {
-    if (this.disposed || !this.active) return;
+    if (this.slotClosed || !this.active || this.slots.selected !== this || this.modals.isOpen() || this.palette.isOpen() || this.inlineRenameWindowId) return;
     if (!this.keyBar.coarse || this._keyboardWanted) this.imeEl.focus({ preventScroll: true });
     else this.rootEl.focus({ preventScroll: true });
   }
 
   _scheduleVisualViewportSync() {
-    if (this.disposed || this._vvRaf) return;
+    if (this.slotClosed || this._vvRaf) return;
     this._vvRaf = requestAnimationFrame(() => {
       this._vvRaf = 0;
-      if (!this.disposed) this._syncVisualViewport();
+      if (!this.slotClosed) this._syncVisualViewport();
     });
   }
 
@@ -425,7 +465,7 @@ export class RexRuneWorkspace {
     const shrink = window.innerHeight - (vv?.height ?? window.innerHeight);
     const reserve = focused === this.imeEl && this._keyboardWanted
       ? Math.min(this.settings.floatingKeyboardHeight || 0, window.innerHeight * 0.65) : 0;
-    const open = this.active && !this.disposed && scale <= 1.05 &&
+    const open = this.slots.selected === this && this.active && !this.slotClosed && scale <= 1.05 &&
       (shrink > 100 || (editing && shrink >= 24) || reserve > 0);
     const top = open ? Math.max(0, Math.round(vv?.offsetTop || 0)) : 0;
     const height = Math.floor(open ? Math.min(vv?.height ?? window.innerHeight, window.innerHeight - reserve) : window.innerHeight);
@@ -437,9 +477,12 @@ export class RexRuneWorkspace {
     this.rootEl.classList.toggle("is-kb-open", open);
     this.rootEl.classList.toggle("is-kb-short", open && height < 520);
     this.rootEl.classList.toggle("is-kb-landscape", open && height < 360);
-    this.onViewportChange?.({ height, offsetTop: top, scale, keyboardOpen: open });
+    if (this.slots.selected === this) this.onViewportChange?.({ height, offsetTop: top, scale, keyboardOpen: open });
     const style = this.rootEl.style;
-    if (!this.onViewportChange) {
+    if (!this.onViewportChange && this.slots.items.length > 1) {
+      Object.assign(style, { position: "", top: "", left: "", width: "", height: "", flex: "" });
+      if (this.slots.selected === this) this.slots.frame.style.maxHeight = open ? height + "px" : "";
+    } else if (!this.onViewportChange) {
       const bounds = this.container.getBoundingClientRect();
       const y = Math.max(top, bounds.top);
       Object.assign(style, {
@@ -451,7 +494,10 @@ export class RexRuneWorkspace {
     // Cap growth even if the embedding host uses flex: 1 1 auto.
     style.maxHeight = open ? Math.max(0, Math.floor(top + height - this.rootEl.getBoundingClientRect().top)) + "px" : "";
     this.keyBar.syncVisibility();
-    if (changed && this.active && !this.disposed) {
+    if (changed && !open && this.slots.selected === this) {
+      for (const slot of this.slots.items) if (slot !== this) slot._scheduleFit();
+    }
+    if (changed && this.active && !this.slotClosed) {
       if (open && focused === this.imeEl) this._revealAfterFit = this.focusedBlockId;
       this._scheduleFit();
     }
@@ -534,10 +580,20 @@ export class RexRuneWorkspace {
     return true;
   }
 
+  _paintFocus() {
+    const focused = this.active && this.windowFocused && this.slots.selected === this;
+    this.rootEl.classList.toggle("has-focus", focused);
+    const pane = this.panes.get(this.focusedBlockId);
+    if (pane) {
+      pane.renderer?.invalidate?.();
+      pane.dirty = true;
+    }
+  }
+
   _bindGlobalEvents() {
     this._onKeyDown = (ev) => this._handleGlobalKeyDown(ev);
     this._onMouseUp = (ev) => {
-      if (!this.active) return;
+      if (!this.active || this.slots.selected !== this) return;
       if (ev.button === 3) {
         ev.preventDefault();
         this._navigateHistory(-1);
@@ -547,11 +603,12 @@ export class RexRuneWorkspace {
       }
     };
     this._scheduleFit = () => {
-      if (!this.active || this.disposed || this._resizeRaf) return;
+      if (!this.active || this.slotClosed || this._resizeRaf) return;
       this._resizeRaf = requestAnimationFrame(() => {
         this._resizeRaf = 0;
-        if (!this.active || this.disposed) return;
+        if (!this.active || this.slotClosed) return;
         this.fitAllVisiblePanes();
+        this._revealTab();
         const pane = this.panes.get(this._revealAfterFit);
         this._revealAfterFit = null;
         if (pane?.mounted && pane.blockId === this.focusedBlockId && !this._isCopyMode(pane)) {
@@ -583,14 +640,33 @@ export class RexRuneWorkspace {
     this._onKeyUp = ev => {
       if (this.input.held === (ev.code || ev.key)) this.input.stopRepeat();
     };
-    this._onFocusLoss = () => this._resetInput();
+    this._onFocusLoss = () => {
+      this.windowFocused = false;
+      this._resetInput();
+      this._paintFocus();
+      if (this.ctxMenu.isOpen()) {
+        this.ctxMenu.close();
+        this._resumeAfterMenu = true;
+      }
+    };
+    this._onFocusGain = () => {
+      this.windowFocused = document.hasFocus() && !document.hidden;
+      this._paintFocus();
+      if (!this.windowFocused || this.slots.selected !== this || !this.active) return;
+      if (this._resumeAfterMenu && !this.modals.isOpen() && !this.palette.isOpen() && !this.inlineRenameWindowId) {
+        this._restoreTerminalFocus();
+      }
+      this._resumeAfterMenu = false;
+      if (this.settings.keepKeyboardOpen && this._keyboardWanted &&
+          (document.activeElement === this.imeEl || document.activeElement === document.body)) this._showKeyboard();
+    };
     this._onVisibility = () => {
-      if (document.hidden) this._resetInput();
-      else if (this.active && this.settings.keepKeyboardOpen && this._keyboardWanted &&
-               (document.activeElement === this.imeEl || document.activeElement === document.body)) this._showKeyboard();
+      if (document.hidden) this._onFocusLoss();
+      else this._onFocusGain();
       this._onVisualViewportChange();
     };
     window.addEventListener("blur", this._onFocusLoss);
+    window.addEventListener("focus", this._onFocusGain);
     document.addEventListener("visibilitychange", this._onVisibility);
     document.addEventListener("focusin", this._onFocusChange);
     document.addEventListener("focusout", this._onFocusChange);
@@ -622,7 +698,7 @@ export class RexRuneWorkspace {
       this._renderChrome();
       return;
     }
-    if (this.disposed) return;
+    if (this.slotClosed) return;
 
     this._startRenderLoop();
     this._wireTransport();
@@ -642,7 +718,7 @@ export class RexRuneWorkspace {
   }
 
   _rpc(desc, timeoutMs) {
-    if (!desc || !this.transport) return Promise.resolve(null);
+    if (this.slotClosed || !desc || !this.transport) return Promise.resolve(null);
     if (this._isOperatorMutationRpc(desc)) {
       this._markOperatorActivity();
     }
@@ -756,6 +832,12 @@ export class RexRuneWorkspace {
     }
   }
 
+  _emitState() {
+    if (!this.slotClosed && this.slots.selected === this) {
+      this.onStateChange?.({ state: this.connState, detail: this.connDetail, targetId: this.selectedTargetId, slotId: this.slotId });
+    }
+  }
+
   _wireTransport() {
     if (!this.transport) return;
     this.transport.setHandlers({
@@ -767,16 +849,16 @@ export class RexRuneWorkspace {
           this._resetInput();
           this._expirePasteModal(null);
         }
-        this.onStateChange?.({ state: this.connState, detail: this.connDetail });
+        this._emitState();
         this._scheduleChromeRender();
-        if (st === "reconnecting" && !this.disposed) {
+        if (st === "reconnecting" && !this.slotClosed) {
           if (meta?.deferReconnect) {
             clearTimeout(this.reconnectTimer);
           } else if (meta?.immediate) {
             clearTimeout(this.reconnectTimer);
             this.reconnectAttempt = 0;
             this.reconnectTimer = setTimeout(() => {
-              if (!this.disposed && this.connState === "reconnecting" && this.selectedTargetId) {
+              if (!this.slotClosed && this.connState === "reconnecting" && this.selectedTargetId) {
                 this.transport.connect(this.selectedTargetId);
               }
             }, 0);
@@ -815,7 +897,7 @@ export class RexRuneWorkspace {
           pane.dirty = true;
         }
         await this._bootstrapSessions(gen);
-        if (gen !== this.connGen || this.disposed) return;
+        if (gen !== this.connGen || this.slotClosed) return;
         this.fitAllVisiblePanes(true);
       },
       onEvent: (eventName, payload) => this._handleRexEvent(eventName, payload),
@@ -1217,12 +1299,14 @@ export class RexRuneWorkspace {
   }
 
   async loadTargets({ autoConnect = false } = {}) {
-    if (!this.transport) return;
+    if (this.slotClosed || !this.transport) return;
     try {
       const list = await this.transport.listTargets();
-      if (this.disposed) return;
-      this.targets = list;
+      if (this.slotClosed) return;
+      this.targets = filterTargets(list);
       if (!this.selectedTargetId || !this.targets.some((t) => t.id === this.selectedTargetId)) {
+        // A requested slot must never silently connect to a different host.
+        if (this.selectedTargetId && autoConnect) throw new Error("Selected host is no longer available");
         const firstAvail = this.targets.find((t) => t.available) || this.targets[0];
         this.selectedTargetId = firstAvail ? firstAvail.id : null;
       }
@@ -1231,24 +1315,39 @@ export class RexRuneWorkspace {
         this.connectTarget(this.selectedTargetId);
       }
     } catch (err) {
-      if (this.disposed) return;
+      if (this.slotClosed) return;
       this.connState = err?.code === "auth_expired" ? "auth_expired" : "error";
       this.connDetail = err?.message || "Failed to load targets";
-      this.onStateChange?.({ state: this.connState, detail: this.connDetail });
+      this._emitState();
       this._renderChrome();
     }
   }
 
   connectTarget(targetId) {
-    if (!targetId || !this.transport) return;
+    if (this.slotClosed || !targetId || !this.transport) return;
     this._markOperatorActivity();
+    this._closeSlotModals();
     this._clearReauthInputState();
     this._lastSubSig = "";
     this._lastSubSessionId = null;
     this.subscribedBlockIds.clear();
     clearTimeout(this.reconnectTimer);
     this.connGen++;
+    if (targetId !== this.selectedTargetId) {
+      this.pinned.clear();
+      this.sidebarSelection = null;
+      this.navHistory = [];
+      this.navIndex = -1;
+    }
     this.selectedTargetId = targetId;
+    const settings = this.slots.settings;
+    // Migrate the old flat list once, on the first connection.
+    if (settings.mutedTabs?.length && !settings.mutedByTarget) {
+      settings.mutedByTarget = { [targetId]: settings.mutedTabs };
+      settings.mutedTabs = [];
+      saveStoredSettings(settings);
+    }
+    this.activity.loadMuted(settings.mutedByTarget?.[targetId]);
     this._disposeAllPanes();
     this.failedBlocks.clear();
     this.localFloating.clear();
@@ -1271,14 +1370,15 @@ export class RexRuneWorkspace {
     this.focusedBlockId = null;
     this.transport.connect(targetId);
     this._renderChrome();
+    this._renderStage();
   }
 
   _scheduleReconnect() {
     clearTimeout(this.reconnectTimer);
-    if (!this.selectedTargetId || this.disposed) return;
+    if (!this.selectedTargetId || this.slotClosed) return;
     const delay = Math.min(15_000, 1000 * Math.pow(1.6, this.reconnectAttempt++));
     this.reconnectTimer = setTimeout(() => {
-      if (!this.disposed && this.connState !== "connected" && this.selectedTargetId) {
+      if (!this.slotClosed && this.connState !== "connected" && this.selectedTargetId) {
         this.transport.connect(this.selectedTargetId);
       }
     }, delay);
@@ -1387,7 +1487,7 @@ export class RexRuneWorkspace {
     let needResync = false;
     try {
       const res = await this._rpc(rexRpc.blockMethod(sid, bid, "program_status", {}));
-      if (gen !== this.connGen || this.disposed || !this._isKnownBlock(bid)) return;
+      if (gen !== this.connGen || this.slotClosed || !this._isKnownBlock(bid)) return;
       if (this.pendingProgramStatusSync.get(bid)?.token !== token) return;
       if (!res || !Array.isArray(res.records)) return;
       if (track.overflow && !track.clearAll) {
@@ -1415,7 +1515,7 @@ export class RexRuneWorkspace {
         this.pendingProgramStatusSync.delete(bid);
       }
     }
-    if (needResync && gen === this.connGen && !this.disposed && this._isKnownBlock(bid)) {
+    if (needResync && gen === this.connGen && !this.slotClosed && this._isKnownBlock(bid)) {
       await this._syncBlockProgramStatus(sid, bid, gen, attempt + 1, { force: true });
     }
   }
@@ -1434,7 +1534,7 @@ export class RexRuneWorkspace {
     }
     if (tasks.length) {
       await Promise.all(tasks);
-      if (gen === this.connGen && !this.disposed) {
+      if (gen === this.connGen && !this.slotClosed) {
         this._updatePaneHeaders();
         this._scheduleChromeRender();
       }
@@ -1456,7 +1556,7 @@ export class RexRuneWorkspace {
     gen,
     { refreshSessionId = null, refreshAll = false, continueIfSuperseded = false } = {},
   ) {
-    if (gen !== this.connGen || this.disposed) return false;
+    if (gen !== this.connGen || this.slotClosed) return false;
     const validIds = this._reconcileSessionMembership(res, reqSeq);
     if (validIds === null && !continueIfSuperseded) return false;
 
@@ -1470,7 +1570,7 @@ export class RexRuneWorkspace {
     }
     if (needView.size) {
       await Promise.all([...needView].map((id) => this._refreshSessionView(id, gen).catch(() => {})));
-      if (gen !== this.connGen || this.disposed) return false;
+      if (gen !== this.connGen || this.slotClosed) return false;
     }
 
     this._ensureActiveSelection();
@@ -1498,7 +1598,7 @@ export class RexRuneWorkspace {
       await this._rpc(rexRpc.attachAll()).catch(() => {});
       const reqSeq = ++this.sessionListSeq;
       const listRes = await this._rpc(rexRpc.listSessions());
-      if (gen !== this.connGen || this.disposed) return;
+      if (gen !== this.connGen || this.slotClosed) return;
 
       // Apply listRes if fresh; if a newer event-triggered session.list already updated membership,
       // finish initializing views, selection, subscriptions, and statuses using `this.sessions` (S4-R6-P1-01 / S4-R8-P1-01)!
@@ -1514,7 +1614,7 @@ export class RexRuneWorkspace {
   }
 
   async _refreshSessionView(sessionId, gen = this.connGen) {
-    if (!sessionId || !this.transport || gen !== this.connGen || this.disposed) return null;
+    if (!sessionId || !this.transport || gen !== this.connGen || this.slotClosed) return null;
     if (this.destroyedSessions.has(sessionId)) return null;
     const reqEpoch = this.sessionEpochs.get(sessionId) || 0;
     this.inflightViewSessions.set(sessionId, (this.inflightViewSessions.get(sessionId) || 0) + 1);
@@ -1525,7 +1625,7 @@ export class RexRuneWorkspace {
         // Real Rex 1.0.1 requires `session.attach` (not only `session.attach_all`) before `data.connect` / `own_block`,
         // and returns `{ client_id, view }` directly in one RPC. Fall back to `session.view` if a stub omits `.view`.
         raw = await this._rpc(rexRpc.attach(sessionId));
-        if (gen === this.connGen && !this.disposed) {
+        if (gen === this.connGen && !this.slotClosed) {
           this.attachedSessions.add(sessionId);
           if (raw?.client_id && !this.myClientId) this.myClientId = raw.client_id;
         }
@@ -1545,7 +1645,7 @@ export class RexRuneWorkspace {
     }
     if (
       gen !== this.connGen ||
-      this.disposed ||
+      this.slotClosed ||
       this.destroyedSessions.has(sessionId) ||
       (this.sessionEpochs.get(sessionId) || 0) !== reqEpoch
     ) {
@@ -1778,13 +1878,13 @@ export class RexRuneWorkspace {
 
   _startRenderLoop() {
     const tick = () => {
-      if (this.disposed) return;
+      if (this.slotClosed) return;
       if (this.active && this.wasm) {
         for (const pane of this.panes.values()) {
           if (pane.mounted && pane.renderer && pane.dirty && (!pane.syncOutput || pane.syncLatched)) {
             try {
               pane.renderer.render(this.wasm, pane.handle, {
-                focused: pane.blockId === this.focusedBlockId,
+                focused: this.windowFocused && this.slots.selected === this && pane.blockId === this.focusedBlockId,
               });
               pane.dirty = false;
             } catch {
@@ -1807,6 +1907,7 @@ export class RexRuneWorkspace {
   _applySettingsToDom() {
     const theme = this._currentTheme();
     applyThemeCssVars(this.rootEl, theme);
+    this.rootEl.classList.toggle("no-outline", this.settings.activePaneOutline === false);
     this.rootEl.dataset.density = this.settings.density || "comfortable";
     this.rootEl.dataset.paneHeaders = this.settings.paneHeaders || "density";
     this.rootEl.style.setProperty("--rr-scale", String(this.settings.uiScale || 1));
@@ -1824,6 +1925,7 @@ export class RexRuneWorkspace {
         try {
           pane.renderer.setTheme(theme);
           pane.renderer.setFont({
+            fontFamily: this.settings.fontFamily,
             fontSize: this.settings.fontSize,
             lineHeight: this.settings.lineHeight,
             padding: this.settings.padding,
@@ -1838,7 +1940,21 @@ export class RexRuneWorkspace {
     this.fitAllVisiblePanes();
   }
 
-  _updateSettings(patch, { preserveToolbarFocus = true } = {}) {
+  _updateSettings(patch, options) {
+    if (this.slotClosed) return;
+    Object.assign(this.slots.settings, patch);
+    saveStoredSettings(this.slots.settings);
+    // The sidebar is local navigation. Appearance and input preferences apply to all slots.
+    const shared = { ...patch };
+    delete shared.sidebarOpen;
+    delete shared.sidebarTab;
+    for (const slot of this.slots.items) {
+      if (slot === this) slot._applySettingsPatch(patch, options);
+      else if (Object.keys(shared).length) slot._applySettingsPatch(shared, options);
+    }
+  }
+
+  _applySettingsPatch(patch, { preserveToolbarFocus = true } = {}) {
     const rendererChanged = Boolean(patch.renderer && patch.renderer !== this.settings.renderer);
     this.settings = { ...this.settings, ...patch };
     if ("autocorrect" in patch) this.input.clearWord();
@@ -1846,7 +1962,6 @@ export class RexRuneWorkspace {
       this._keyboardWanted = false;
       if (document.activeElement === this.imeEl) this.rootEl.focus({ preventScroll: true });
     }
-    saveStoredSettings(this.settings);
     if (rendererChanged) {
       for (const pane of this.panes.values()) {
         if (pane.mounted) {
@@ -1860,6 +1975,7 @@ export class RexRuneWorkspace {
     this._applySettingsToDom();
     this._updatePaneHeaders();
     this._renderChrome({ preserveToolbarFocus });
+    this._scheduleFit();
   }
 
   _activeView() {
@@ -1895,7 +2011,7 @@ export class RexRuneWorkspace {
       const wins = getSessionWindows(view);
       for (let i = 0; i < wins.length; i++) {
         if (collectWindowBlocks(wins[i]).some((b) => b.block_id === blockId)) {
-          return { windowId: getWindowId(wins[i]), tabName: resolveTabLabel(wins[i], i) };
+          return { windowId: getWindowId(wins[i]), tabName: this._tabLabel(wins[i], i) };
         }
       }
     }
@@ -1924,6 +2040,9 @@ export class RexRuneWorkspace {
     }
     for (const bid of [...this.syncedStatusBlocks]) {
       if (!valid.has(bid)) this.syncedStatusBlocks.delete(bid);
+    }
+    for (const [wid, sid] of this.pinned) {
+      if (!getSessionWindows(this.views.get(sid)).some(win => getWindowId(win) === wid)) this.pinned.delete(wid);
     }
     this.activity.pruneBlocks(valid);
   }
@@ -2032,7 +2151,7 @@ export class RexRuneWorkspace {
     let truncated = false;
     try {
       const res = await this._rpc(rexRpc.blockFormat(sessionId, blockId, MAX_HYDRATE_BYTES));
-      if (!res || this.disposed || this.panes.get(blockId) !== pane) return;
+      if (!res || this.slotClosed || this.panes.get(blockId) !== pane) return;
       const initial = typeof res.content === "string"
         ? res.content
         : (typeof res.data === "string" ? res.data : (typeof res.text === "string" ? res.text : ""));
@@ -2057,7 +2176,7 @@ export class RexRuneWorkspace {
           const reqBytes = Math.min(MAX_HYDRATE_BYTES, remaining);
           const chunk = await this._rpc(rexRpc.blockBlobRead(sessionId, blockId, res.id, offset, reqBytes));
           const text = typeof chunk?.content === "string" ? chunk.content : (typeof chunk?.data === "string" ? chunk.data : "");
-          if (!text || this.disposed || this.panes.get(blockId) !== pane) {
+          if (!text || this.slotClosed || this.panes.get(blockId) !== pane) {
             if (!text) sawEof = true;
             break;
           }
@@ -2088,7 +2207,7 @@ export class RexRuneWorkspace {
     } finally {
       // If hydration was cut off or interrupted mid-stream, emit CAN (0x18) so any incomplete OSC/CSI/DCS/UTF-8 sequence
       // is cleanly aborted back to Ground and cannot swallow subsequent live output (S4-R6-P2-01 / S4-R7-P2-01)!
-      if (truncated && this.wasm && !this.disposed && this.panes.get(blockId) === pane) {
+      if (truncated && this.wasm && !this.slotClosed && this.panes.get(blockId) === pane) {
         this.wasm.feed(pane.handle, new Uint8Array([0x18]));
         pane.dirty = true;
       }
@@ -2096,10 +2215,10 @@ export class RexRuneWorkspace {
   }
 
   _scheduleChromeRender() {
-    if (this._chromeRaf || this.disposed) return;
+    if (this._chromeRaf || this.slotClosed) return;
     this._chromeRaf = requestAnimationFrame(() => {
       this._chromeRaf = 0;
-      if (!this.disposed) this._renderChrome({ preserveToolbarFocus: true });
+      if (!this.slotClosed) this._renderChrome({ preserveToolbarFocus: true });
     });
   }
 
@@ -2125,12 +2244,12 @@ export class RexRuneWorkspace {
     const win = wins[winIdx] || wins[0];
     const target = this.targets.find((t) => t.id === this.selectedTargetId);
     const parts = [];
-    if (win) parts.push(resolveTabLabel(win, Math.max(0, winIdx)));
+    if (win) parts.push(this._tabLabel(win, Math.max(0, winIdx)));
     if (sess) parts.push(resolveSessionLabel(sess));
     const title = parts.length
       ? `${parts.join(" - ")}${target ? ` · ${target.label}` : ""}`
       : (target ? target.label : "Rex Rune Web");
-    this.onTitleChange?.(title);
+    if (this.slots.selected === this) this.onTitleChange?.(title);
   }
 
   _allWindowSummaries() {
@@ -2149,7 +2268,7 @@ export class RexRuneWorkspace {
           sessionId: sid,
           sessionLabel: resolveSessionLabel(s, si),
           windowId: wid,
-          windowLabel: resolveTabLabel(w, wi),
+          windowLabel: this._tabLabel(w, wi),
           blockIds: bids,
           summary: this.activity.summarizeWindow(wid, bids),
         });
@@ -2159,9 +2278,7 @@ export class RexRuneWorkspace {
   }
 
   _emitAttentionSummary() {
-    const all = this._allWindowSummaries();
-    const g = this.activity.globalSummary(all, this.activeWindowId);
-    this.onAttentionChange?.(g);
+    this.onAttentionChange?.(this.getAttentionSummary());
   }
 
   _renderChrome({ preserveToolbarFocus = false } = {}) {
@@ -2169,6 +2286,55 @@ export class RexRuneWorkspace {
       this._renderToolbar({ preserveFocus: preserveToolbarFocus });
     }
     this._renderSidebar();
+  }
+
+  _tabLabel(win, index) {
+    if (!sanitizeDisplayText(win?.label)) {
+      const first = collectWindowBlocks(win)[0];
+      const live = this.panes.get(first?.block_id)?.liveTitle;
+      if (live && !sanitizeDisplayText(first?.label)) return live;
+    }
+    return resolveTabLabel(win, index);
+  }
+
+  hostLabel() {
+    const target = this.targets.find(t => t.id === this.selectedTargetId);
+    return sanitizeDisplayText(target?.label, target?.id || "Rex");
+  }
+
+  _revealTab() {
+    const strip = this.toolbarEl.querySelector(".rr-tabs");
+    const active = strip?.querySelector(".rr-tab.editing") || strip?.querySelector(".rr-tab.active");
+    if (!active) return;
+    const rail = strip.getBoundingClientRect(), tab = active.getBoundingClientRect();
+    if (tab.left < rail.left || tab.width > rail.width) strip.scrollLeft += tab.left - rail.left;
+    else if (tab.right > rail.right) strip.scrollLeft += tab.right - rail.right;
+  }
+
+  pinButtons() {
+    const buttons = [];
+    for (const [wid, sid] of this.pinned) {
+      const windows = getSessionWindows(this.views.get(sid));
+      const index = windows.findIndex(win => getWindowId(win) === wid);
+      if (index === -1) continue;
+      const label = this.hostLabel() + " · " + this._tabLabel(windows[index], index);
+      buttons.push(el("button", {
+        type: "button", class: "rr-pin", text: label, title: label,
+        "data-pin": this.slotId + "/" + wid,
+        "data-rr-ctl": "pin-" + wid,
+        "aria-current": String(this.slots.selected === this && this.activeWindowId === wid),
+        onClick: () => {
+          this.slots.select(this);
+          this._focusWindow(sid, wid);
+        },
+        onContextmenu: ev => {
+          ev.preventDefault();
+          this.slots.select(this);
+          this._openTabContextMenu(ev.clientX, ev.clientY, sid, windows[index], index, windows);
+        },
+      }));
+    }
+    return buttons;
   }
 
   _renderToolbar({ preserveFocus = false } = {}) {
@@ -2185,6 +2351,7 @@ export class RexRuneWorkspace {
     const allEntries = this._allWindowSummaries();
     const globalAct = this.activity.globalSummary(allEntries, this.activeWindowId);
 
+    const session = this.sessions.find(s => getSessionId(s) === this.activeSessionId);
     const targetSelect = el("select", {
       class: "rr-host-select",
       "data-rr-ctl": "target-select",
@@ -2219,7 +2386,7 @@ export class RexRuneWorkspace {
     const tabNodes = wins.map((w, idx) => {
       const wid = getWindowId(w);
       const isAct = wid === this.activeWindowId;
-      const tabName = resolveTabLabel(w, idx);
+      const tabName = this._tabLabel(w, idx);
       const blocks = collectWindowBlocks(w);
       const bids = blocks.map((b) => b.block_id).filter(Boolean);
       const act = this.activity.summarizeWindow(wid, bids);
@@ -2251,7 +2418,9 @@ export class RexRuneWorkspace {
           else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
         });
         // Defer blur commit by one macrotask so clicking toolbar controls during inline rename completes cleanly!
-        inp.addEventListener("blur", () => setTimeout(() => finish(true), 0));
+        inp.addEventListener("blur", () => setTimeout(() => {
+          if (document.hasFocus() && !document.hidden && document.activeElement !== inp) finish(true);
+        }, 0));
         queueMicrotask(() => { inp.focus(); inp.select(); });
         return el("div", { class: "rr-tab active editing", "data-window-id": wid }, inp);
       }
@@ -2276,6 +2445,20 @@ export class RexRuneWorkspace {
       return el("div", {
         class: `rr-tab${isAct ? " active" : ""}`,
         "data-window-id": wid,
+        draggable: "true",
+        onDragstart: ev => {
+          this.draggedTab = { sid: this.activeSessionId, wid };
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("application/x-rex-tab", wid);
+        },
+        onDragend: () => { this.draggedTab = null; },
+        onDragover: ev => { if (this.draggedTab) ev.preventDefault(); },
+        onDrop: ev => {
+          ev.preventDefault();
+          const tab = this.draggedTab;
+          this.draggedTab = null;
+          if (tab && tab.wid !== wid && tab.sid === this.activeSessionId) this._moveWindow(tab.sid, tab.wid, idx);
+        },
         title: `${tabName} — Right-click for menu, double-click to rename`,
         onAuxclick: (ev) => {
           if (ev.button === 1) {
@@ -2341,7 +2524,7 @@ export class RexRuneWorkspace {
         class: `rr-activity-chip ${globalAct.severity}`,
         "data-rr-ctl": "activity-chip",
         text: parts.join(" · "),
-        onClick: () => this._updateSettings({ sidebarOpen: true, sidebarTab: "state" }),
+        onClick: () => this._groupActivity("state"),
       });
     }
 
@@ -2362,6 +2545,11 @@ export class RexRuneWorkspace {
         type: "button", class: "rr-icon-btn", "aria-label": "Toggle keyboard", text: "⌨",
         onMousedown: ev => ev.preventDefault(), onClick: () => this._toggleKeyboard(),
       }) : null,
+      session ? el("button", {
+        type: "button", class: "rr-identity", text: resolveSessionLabel(session),
+        "data-rr-ctl": "session-switch", title: "Switch session (Ctrl+K)",
+        onClick: () => this._openSessionSwitcher(),
+      }) : null,
       targetSelect,
       trouble ? el("span", { class: `rr-conn-pill ${trouble[0]}`, role: "status", title: this.connDetail, text: trouble[1] }) : null,
       showReconnect ? el("button", {
@@ -2374,7 +2562,23 @@ export class RexRuneWorkspace {
           this.connectTarget(this.selectedTargetId);
         },
       }) : null,
+      this.slots.items.length === 1 && this.pinned.size
+        ? el("nav", { class: "rr-pins", "aria-label": "Pinned tabs" }, ...this.pinButtons()) : null,
       tabStrip,
+      el("span", { class: "rr-copy-status", hidden: true }),
+      el("div", { class: "rr-shared-controls" },
+        el("button", {
+          type: "button", class: "rr-icon-btn sm", "aria-label": "Pane actions", title: "Pane actions",
+          onClick: ev => {
+            const box = ev.currentTarget.getBoundingClientRect();
+            this._openPaneContextMenu(box.left, box.bottom, this.focusedBlockId);
+          },
+        }, icon("terminal", 14)),
+        el("button", {
+          type: "button", class: "rr-icon-btn sm", "aria-label": "Close pane", title: "Close pane",
+          onClick: () => this._requestCloseBlock(this.focusedBlockId, this._tabLabel(this._activeWindow())),
+        }, icon("close", 12)),
+      ),
       activityChip,
       this.undoAvailable ? el("button", {
         type: "button",
@@ -2427,7 +2631,15 @@ export class RexRuneWorkspace {
         title: "Settings (Ctrl+,)",
         onClick: () => this._openSettings(),
       }, icon("settings", 14)),
+      el("button", {
+        type: "button", class: "rr-icon-btn", "data-rr-ctl": "slot-menu",
+        "aria-label": "Workspace actions", title: "Workspace actions",
+        onClick: ev => this.slots.openMenu(this, ev.currentTarget),
+      }, icon("dots", 15)),
     );
+    this.slots.renderPins();
+    this._updateCopyChip(this.panes.get(this.focusedBlockId));
+    this._revealTab();
 
     if (prevFocus && !this.inlineRenameWindowId) {
       let restore = null;
@@ -2446,6 +2658,19 @@ export class RexRuneWorkspace {
     this._renderToolbar();
   }
 
+  _groupActivity(sidebarTab) {
+    this._updateSettings({ sidebarOpen: true, sidebarTab });
+    this._restoreActivityRow();
+  }
+
+  _restoreActivityRow() {
+    const rows = [...this.sidebarBodyEl.querySelectorAll("button[data-window-id]")];
+    const selected = rows.find(row => row.dataset.windowId === this.sidebarSelection) ||
+      rows.find(row => row.classList.contains("active")) || rows[0];
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: "nearest" });
+  }
+
   _renderSidebar() {
     this.sidebarEl.hidden = !this.settings.sidebarOpen;
     this.sidebarBackdropEl.hidden = !this.settings.sidebarOpen;
@@ -2457,16 +2682,16 @@ export class RexRuneWorkspace {
         role: "tab",
         "aria-selected": String(this.settings.sidebarTab === "sessions"),
         class: `rr-seg-btn${this.settings.sidebarTab === "sessions" ? " active" : ""}`,
-        text: "Sessions",
-        onClick: () => this._updateSettings({ sidebarTab: "sessions" }),
+        text: "By session",
+        onClick: () => this._groupActivity("sessions"),
       }),
       el("button", {
         type: "button",
         role: "tab",
         "aria-selected": String(this.settings.sidebarTab === "state"),
         class: `rr-seg-btn${this.settings.sidebarTab === "state" ? " active" : ""}`,
-        text: "By state",
-        onClick: () => this._updateSettings({ sidebarTab: "state" }),
+        text: "By priority",
+        onClick: () => this._groupActivity("state"),
       }),
     );
 
@@ -2492,7 +2717,16 @@ export class RexRuneWorkspace {
 
   _renderSidebarBody() {
     if (!this.sidebarBodyEl) return;
+    const restore = this.sidebarBodyEl.contains(document.activeElement) && document.activeElement.dataset.windowId;
     const q = this.sidebarFilter.trim().toLowerCase();
+    const online = this.connState === "connected";
+    const host = el("div", { class: "rr-side-host" },
+      icon("server", 13), el("span", { class: "rr-sess-name", text: this.hostLabel() }),
+      el("span", { class: online ? "rr-muted-sm" : "rr-chip warn", text: online ? "Connected" : "Offline" }));
+    const show = nodes => {
+      setChildren(this.sidebarBodyEl, host, ...nodes);
+      if (restore) this._restoreActivityRow();
+    };
 
     if (this.settings.sidebarTab === "state") {
       const all = this._allWindowSummaries().filter((e) =>
@@ -2518,6 +2752,7 @@ export class RexRuneWorkspace {
           const isFocused = e.windowId === this.activeWindowId && e.sessionId === this.activeSessionId;
           nodes.push(el("button", {
             type: "button",
+            "data-window-id": e.windowId,
             class: `rr-state-row${isFocused ? " active" : ""}`,
             onClick: () => this._focusWindow(e.sessionId, e.windowId),
             onContextmenu: (ev) => {
@@ -2539,7 +2774,7 @@ export class RexRuneWorkspace {
       if (!nodes.length) {
         nodes.push(el("div", { class: "rr-empty-note", text: "No active terminals" }));
       }
-      setChildren(this.sidebarBodyEl, ...nodes);
+      show(nodes);
       return;
     }
 
@@ -2550,7 +2785,7 @@ export class RexRuneWorkspace {
       const sLabel = resolveSessionLabel(sess, si);
       const view = this.views.get(sid);
       const wins = getSessionWindows(view);
-      const matchingWins = wins.filter((w, wi) => !q || sLabel.toLowerCase().includes(q) || resolveTabLabel(w, wi).toLowerCase().includes(q));
+      const matchingWins = wins.filter((w, wi) => !q || sLabel.toLowerCase().includes(q) || this._tabLabel(w, wi).toLowerCase().includes(q));
       if (q && !matchingWins.length && !sLabel.toLowerCase().includes(q)) continue;
 
       const isActSess = sid === this.activeSessionId;
@@ -2558,6 +2793,13 @@ export class RexRuneWorkspace {
         type: "button",
         class: `rr-sess-row${isActSess ? " active" : ""}`,
         "data-session-id": sid,
+        onDragover: ev => { if (this.draggedTab) ev.preventDefault(); },
+        onDrop: ev => {
+          ev.preventDefault();
+          const tab = this.draggedTab;
+          this.draggedTab = null;
+          if (tab && tab.sid !== sid) this._transferWindow(tab.sid, tab.wid, sid);
+        },
         onClick: () => this._selectSession(sid),
         onContextmenu: (ev) => {
           ev.preventDefault();
@@ -2573,7 +2815,7 @@ export class RexRuneWorkspace {
       for (let wi = 0; wi < wins.length; wi++) {
         const w = wins[wi];
         const wid = getWindowId(w);
-        const wLabel = resolveTabLabel(w, wi);
+        const wLabel = this._tabLabel(w, wi);
         if (q && !sLabel.toLowerCase().includes(q) && !wLabel.toLowerCase().includes(q)) continue;
         const isActWin = isActSess && wid === this.activeWindowId;
         const bids = collectWindowBlocks(w).map((b) => b.block_id).filter(Boolean);
@@ -2602,7 +2844,7 @@ export class RexRuneWorkspace {
         text: this.connState === "connected" ? "No sessions yet — click + to create one" : "Not connected",
       }));
     }
-    setChildren(this.sidebarBodyEl, ...nodes);
+    show(nodes);
   }
 
   _renderStage() {
@@ -2617,6 +2859,7 @@ export class RexRuneWorkspace {
     }
 
     if (!win) {
+      this.rootEl.classList.remove("shared-header");
       this._releaseHiddenRenderers();
       this.floatTrayEl.hidden = true;
       setChildren(this.stageEl, el("div", { class: "rr-stage-empty" },
@@ -2947,6 +3190,16 @@ export class RexRuneWorkspace {
       class: `rr-divider axis-${axis}`,
       role: "separator",
       "aria-orientation": axis === "horizontal" ? "vertical" : "horizontal",
+      title: "Drag to resize · Double-click to split equally",
+      onDblclick: () => {
+        const half = (Number(slotA.style.flexGrow) + Number(slotB.style.flexGrow)) / 2;
+        slotA.style.flexGrow = slotB.style.flexGrow = String(half);
+        this.fitAllVisiblePanes();
+        if (!splitObj || !this.activeSessionId) return;
+        splitObj.ratio = 0.5;
+        const rpc = rexRpc.resizePane(this.activeSessionId, splitObj, 0.5);
+        if (rpc) this._rpc(rpc).catch(() => this._toast("Could not save equal split", "warn"));
+      },
       onPointerdown: (ev) => {
         if (ev.button !== 0) return;
         ev.preventDefault();
@@ -2980,7 +3233,7 @@ export class RexRuneWorkspace {
           if (fitRaf) { cancelAnimationFrame(fitRaf); fitRaf = 0; }
           this.fitAllVisiblePanes();
           const finalRatio = clampSplitRatio((Number(slotA.style.flexGrow) || 0.5) / sum);
-          if (splitObj) {
+          if (splitObj && Number(slotA.style.flexGrow) !== a0) {
             splitObj.ratio = finalRatio;
             if (this.activeSessionId) {
               const rpc = rexRpc.resizePane(this.activeSessionId, splitObj, finalRatio);
@@ -3194,6 +3447,7 @@ export class RexRuneWorkspace {
     pane.canvasUsed = true;
     pane.renderer = new Canvas2DTerminalRenderer(canvas, {
       theme: this._currentTheme(),
+      fontFamily: this.settings.fontFamily,
       fontSize: this.settings.fontSize,
       lineHeight: this.settings.lineHeight,
       padding: this.settings.padding,
@@ -3219,6 +3473,7 @@ export class RexRuneWorkspace {
     const theme = this._currentTheme();
     const opts = {
       theme,
+      fontFamily: this.settings.fontFamily,
       fontSize: this.settings.fontSize,
       lineHeight: this.settings.lineHeight,
       padding: this.settings.padding,
@@ -3230,7 +3485,7 @@ export class RexRuneWorkspace {
         pane.renderer = new WebGL2TerminalRenderer(activeCanvas, opts);
         activeCanvas.addEventListener("webglcontextlost", (ev) => {
           ev.preventDefault();
-          if (pane.canvas === activeCanvas && !this.disposed) {
+          if (pane.canvas === activeCanvas && !this.slotClosed) {
             this._fallbackPaneToCanvas2D(pane);
           }
         }, { once: true, signal: pane.canvasAbort?.signal });
@@ -3611,7 +3866,7 @@ export class RexRuneWorkspace {
         const cx = touch.lastX;
         const cy = touch.lastY;
         const coast = (ts) => {
-          if (!this.active || this.disposed || !pane.mounted || signal.aborted) {
+          if (!this.active || this.slotClosed || !pane.mounted || signal.aborted) {
             touch.inertiaRaf = 0;
             return;
           }
@@ -3792,6 +4047,14 @@ export class RexRuneWorkspace {
     pane.findBarEl._open(opts);
   }
 
+  _toggleHeaders() {
+    this.revealHeaders = !this.revealHeaders;
+    this.rootEl.classList.toggle("reveal-headers", this.revealHeaders);
+    this._updatePaneHeaders();
+    this._scheduleFit();
+    this._restoreTerminalFocus();
+  }
+
   _updatePaneHeaders() {
     const win = this._activeWindow();
     const blocks = collectWindowBlocks(win);
@@ -3809,16 +4072,17 @@ export class RexRuneWorkspace {
       const title = sanitizeDisplayText(meta?.label || pane.liveTitle || meta?.process, "shell");
 
       const hdrMode = this.settings.paneHeaders || "density";
-      const forceShow = pane.floating || Boolean(failedMsg) || foreignOwner || Boolean(act && act.state && act.state !== "idle");
+      const forceShow = this.revealHeaders || zoomedId === bid || pane.floating || Boolean(failedMsg) || foreignOwner || Boolean(act && act.state && act.state !== "idle");
       const hidden = hdrMode === "never" && !forceShow;
       const hoverMode = hdrMode === "hover" && !forceShow;
 
       pane.headerEl.hidden = hidden;
       pane.el.classList.toggle("needs-header", forceShow || multi);
+      if (pane.mounted) this.rootEl.classList.toggle("shared-header", !multi && !forceShow && !hidden);
       pane.el.classList.toggle("hover-header", hoverMode);
 
       const actKey = act ? `${act.state}:${act.label || ""}` : "";
-      const sig = `${hidden}|${title}|${failedMsg || ""}|${foreignOwner}|${actKey}|${zoomedId === bid}|${multi}|${pane.floating}`;
+      const sig = `${hidden}|${title}|${failedMsg || ""}|${foreignOwner}|${actKey}|${zoomedId === bid}|${multi}|${pane.floating}|${this.slots.items.length}`;
       if (!hidden && pane._headerSig !== sig) {
         pane._headerSig = sig;
         setChildren(
@@ -3832,6 +4096,10 @@ export class RexRuneWorkspace {
               this._promptRenameBlock(bid, title);
             },
           }),
+          zoomedId === bid ? el("button", {
+            type: "button", class: "rr-btn xs", text: "Zoomed", title: "Restore other panes",
+            onClick: ev => { ev.stopPropagation(); this._zoomBlock(bid); },
+          }) : null,
           failedMsg ? el("span", { class: "rr-chip danger", title: failedMsg, text: "Stream disconnected" }) : null,
           !failedMsg && act && act.state && act.state !== "idle"
             ? el("span", { class: `rr-chip ${act.state === "error" ? "danger" : (act.state === "waiting" ? "warn" : "accent")}`, text: act.label || act.state })
@@ -3896,7 +4164,7 @@ export class RexRuneWorkspace {
               this._openPaneContextMenu(r.left, r.bottom + 4, bid);
             },
           }, icon("dots", 12)),
-          multi ? el("button", {
+          multi || this.slots.items.length > 1 ? el("button", {
             type: "button",
             class: "rr-icon-btn xs",
             "aria-label": `Close pane ${title}`,
@@ -3918,17 +4186,24 @@ export class RexRuneWorkspace {
     if (!pane || !this.wasm) return;
     const cm = this.wasm.cursorAndModes(pane.handle);
     pane.copyChipEl.hidden = !cm.copyModeActive;
+    const modeName = ["COPY", "VISUAL", "V-LINE", "V-BLOCK"][cm.copyVisualMode] || "COPY";
+    const pending = cm.copyModeActive ? this.wasm.copyModePending(pane.handle) : "";
+    const status = this.toolbarEl.querySelector(".rr-copy-status");
+    if (status && pane.blockId === this.focusedBlockId) {
+      status.hidden = !cm.copyModeActive;
+      status.textContent = [modeName, pending].filter(Boolean).join(" ");
+    }
     if (cm.copyModeActive) {
-      const modeName = ["COPY", "VISUAL", "V-LINE", "V-BLOCK"][cm.copyVisualMode] || "COPY";
       setChildren(pane.copyChipEl,
-        el("strong", { text: modeName }),
+        el("strong", { text: [modeName, pending].filter(Boolean).join(" ") }),
         el("span", { text: "hjkl · w/b/e · v/V/Ctrl+V · / ? · y yank · Esc exit" }),
       );
     }
   }
 
   fitAllVisiblePanes(forceSendResize = false) {
-    if (!this.wasm) return;
+    if (!this.wasm || this.slotClosed) return;
+    if (this.slots.selected !== this && this.slots.selected?.keyboardOpen) return;
     for (const pane of this.panes.values()) {
       if (!pane.mounted || !pane.renderer) continue;
       // Preserve exact remote snapshot geometry while hydration bytes are replaying!
@@ -4023,6 +4298,7 @@ export class RexRuneWorkspace {
       const nextPane = this.panes.get(blockId);
       if (nextPane) {
         nextPane.el.classList.add("focused");
+        this._updateCopyChip(nextPane);
         nextPane.renderer?.invalidate?.();
         nextPane.dirty = true;
       }
@@ -4044,7 +4320,8 @@ export class RexRuneWorkspace {
     this.activeWindowId = getWindowId(activeWin) || null;
     if (typeof window !== "undefined" && window.innerWidth <= 720 && this.settings.sidebarOpen) {
       this.settings.sidebarOpen = false;
-      saveStoredSettings(this.settings);
+      this.slots.settings.sidebarOpen = false;
+      saveStoredSettings(this.slots.settings);
     }
     this._pushHistory(this.activeSessionId, this.activeWindowId);
     this._renderAll({ focusTerminal: true });
@@ -4065,7 +4342,8 @@ export class RexRuneWorkspace {
     this.activeWindowId = windowId;
     if (typeof window !== "undefined" && window.innerWidth <= 720 && this.settings.sidebarOpen) {
       this.settings.sidebarOpen = false;
-      saveStoredSettings(this.settings);
+      this.slots.settings.sidebarOpen = false;
+      saveStoredSettings(this.slots.settings);
     }
     this._pushHistory(sessionId, windowId);
     await this._rpc(rexRpc.focusWindow(sessionId, windowId)).catch(() => {});
@@ -4100,7 +4378,7 @@ export class RexRuneWorkspace {
 
   _openTabContextMenu(x, y, sessionId, win, idx, wins) {
     const wid = getWindowId(win);
-    const tabName = resolveTabLabel(win, idx);
+    const tabName = this._tabLabel(win, idx);
     const otherSessions = this.sessions.filter((s) => getSessionId(s) !== sessionId);
     const muted = this.activity.isMuted(wid);
 
@@ -4111,6 +4389,12 @@ export class RexRuneWorkspace {
         } else {
           this._promptRenameWindow(sessionId, wid, tabName);
         }
+      } },
+      { id: "tab.pin", label: this.pinned.has(wid) ? "Unpin tab" : "Pin tab", action: () => {
+        if (this.pinned.has(wid)) this.pinned.delete(wid);
+        else this.pinned.set(wid, sessionId);
+        this._renderToolbar();
+        this._restoreTerminalFocus();
       } },
       { id: "tab.new", label: "New Tab", icon: "plus", shortcut: "ctrl+alt+t", action: () => this._newWindow(sessionId) },
       { divider: true },
@@ -4320,6 +4604,7 @@ export class RexRuneWorkspace {
     try {
       await this._rpc(rexRpc.transferWindow(sessionId, windowId, targetSessionId));
       await Promise.all([this._refreshSessionView(sessionId), this._refreshSessionView(targetSessionId)]);
+      if (this.pinned.has(windowId)) this.pinned.set(windowId, targetSessionId);
       this.activeSessionId = targetSessionId;
       this.activeWindowId = windowId;
       this._renderAll();
@@ -4337,7 +4622,7 @@ export class RexRuneWorkspace {
       const beforeSess = targetIdx < curIdx ? this.sessions[targetIdx] : this.sessions[targetIdx + 1];
       const beforeId = beforeSess ? getSessionId(beforeSess) : null;
       await this._rpc(rexRpc.moveSession(sessionId, beforeId));
-      if (gen !== this.connGen || this.disposed) return;
+      if (gen !== this.connGen || this.slotClosed) return;
       const reqSeq = ++this.sessionListSeq;
       const res = await this._rpc(rexRpc.listSessions());
       await this._applyAcceptedSessionList(res, reqSeq, gen);
@@ -4479,7 +4764,7 @@ export class RexRuneWorkspace {
   async _takeBlockControl(blockIds) {
     if (!this.activeSessionId || !blockIds.length) return;
     const session = this.activeSessionId, gen = this.connGen;
-    const current = () => this.active && !this.disposed && this.activeSessionId === session && gen === this.connGen;
+    const current = () => this.active && !this.slotClosed && this.activeSessionId === session && gen === this.connGen;
     const id = blockIds.includes(this.focusedBlockId) ? this.focusedBlockId : blockIds[0];
     this._focusBlock(id);
     try {
@@ -4580,9 +4865,17 @@ export class RexRuneWorkspace {
     this._updatePaneHeaders();
   }
 
+  _modalGuard(blockId) {
+    const gen = this.connGen, session = this.activeSessionId, epoch = this.slots.selectionEpoch;
+    return () => !this.slotClosed && this.active && this.connGen === gen && this.activeSessionId === session &&
+      this.slots.selected === this && this.slots.selectionEpoch === epoch && this._isBlockVisible(blockId);
+  }
+
   async _openPortsModal(blockId, label) {
+    const current = this._modalGuard(blockId);
     try {
       const res = await this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "ports", {}));
+      if (!current()) return;
       this.modals.openPorts({
         blockLabel: label,
         ports: res?.ports || (Array.isArray(res) ? res : []),
@@ -4597,12 +4890,15 @@ export class RexRuneWorkspace {
   }
 
   async _openResumeModal(blockId, label) {
+    const current = this._modalGuard(blockId);
     try {
       const res = await this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "program_resume_records", {}));
+      if (!current()) return;
       this.modals.openResumeRecords({
         blockLabel: label,
         records: res?.records || (Array.isArray(res) ? res : []),
         onRunCommand: (cmd) => {
+          if (!current()) return;
           if (containsControlChars(cmd)) {
             this._toast("Refused to type command containing control characters", "warn");
             return;
@@ -4617,17 +4913,23 @@ export class RexRuneWorkspace {
   }
 
   async _openDirModal(blockId, mode) {
+    const current = this._modalGuard(blockId);
     let initialPath = "/";
     try {
       const pwdRes = await this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "pwd", {}));
       const decoded = decodeRexPwdUrl(pwdRes?.pwd);
       if (decoded && !containsControlChars(decoded)) initialPath = decoded;
     } catch {}
+    if (!current()) return;
     this.modals.openDirectoryPicker({
       initialPath,
       mode,
-      listDirFn: (dir) => this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "list_dir", { path: dir, files: true, limit: 200 })),
+      listDirFn: async dir => {
+        if (!current()) throw new Error("The original terminal is no longer active");
+        return this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "list_dir", { path: dir, files: true, limit: 200 }));
+      },
       onPick: (picked) => {
+        if (!current()) return;
         const raw = String(picked || "");
         if (containsControlChars(raw)) {
           this._toast("Refused path containing control characters", "warn");
@@ -4670,10 +4972,12 @@ export class RexRuneWorkspace {
     return true;
   }
 
-  _canDispatchPaste({ blockId, expectedGen, expectedSession, expectedWindow, expectedPane }) {
+  _canDispatchPaste({ blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch }) {
     if (
-      this.disposed ||
+      this.slotClosed ||
       !this.active ||
+      this.slots.selected !== this ||
+      this.slots.selectionEpoch !== selectionEpoch ||
       this.connState !== "connected" ||
       this.connGen !== expectedGen ||
       this.activeSessionId !== expectedSession ||
@@ -4695,6 +4999,7 @@ export class RexRuneWorkspace {
     const guard = {
       blockId,
       expectedGen: this.connGen,
+      selectionEpoch: this.slots.selectionEpoch,
       expectedSession: this.activeSessionId,
       expectedWindow: this.activeWindowId,
       expectedPane: pane,
@@ -4735,12 +5040,13 @@ export class RexRuneWorkspace {
     rawText,
     {
       expectedGen = this.connGen,
+      selectionEpoch = this.slots.selectionEpoch,
       expectedSession = this.activeSessionId,
       expectedWindow = this.activeWindowId,
       expectedPane = this.panes.get(blockId),
     } = {},
   ) {
-    const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane };
+    const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch };
     if (!this._canDispatchPaste(guard)) {
       if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
@@ -4854,7 +5160,9 @@ export class RexRuneWorkspace {
   }
 
   _writeClipboard(text) {
-    navigator.clipboard?.writeText(text).catch(() => {});
+    if (this.active && this.windowFocused && this.slots.selected === this && document.hasFocus() && !document.hidden) {
+      navigator.clipboard?.writeText(text).catch(() => {});
+    }
   }
 
   // ---- Command Palette & Session Switcher ----
@@ -4889,6 +5197,7 @@ export class RexRuneWorkspace {
         : []),
       { category: "Pane", label: "Insert Remote Path…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "insert") },
       { category: "Pane", label: "Go to Directory…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "cd") },
+      { category: "View", label: this.revealHeaders ? "Hide extra pane headers" : "Reveal pane headers", action: () => this._toggleHeaders() },
       { category: "View", label: "Toggle Sidebar", shortcut: "ctrl+shift+b", action: () => this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen }) },
       { category: "View", label: "Toggle Density (Comfortable / Compact)", action: () => this._updateSettings({ density: this.settings.density === "compact" ? "comfortable" : "compact" }) },
       { category: "View", label: "Open Settings", shortcut: "ctrl+,", action: () => this._openSettings() },
@@ -4945,6 +5254,7 @@ export class RexRuneWorkspace {
       getSettings: () => this.settings,
       getCustomThemes: () => this.settings.customThemes || [],
       serverInfo: this.serverInfo,
+      manifestUrl: this.options.manifestUrl,
       onUpdate: (patch) => this._updateSettings(patch),
       onAddCustomTheme: (theme) => {
         const list = [...(this.settings.customThemes || []), theme];
@@ -4957,7 +5267,7 @@ export class RexRuneWorkspace {
   // ---- Keyboard Router (Shortcuts -> Copy Mode -> Terminal PTY) ----
 
   _handleGlobalKeyDown(ev) {
-    if (!this.active || this.disposed) return;
+    if (!this.active || this.slotClosed || this.slots.selected !== this) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (this.modals.isOpen() || this.palette.isOpen() || this.ctxMenu.isOpen()) return;
     if (this.inlineRenameWindowId) return;
@@ -5065,7 +5375,7 @@ export class RexRuneWorkspace {
         if (blocks.length > 1 && this.focusedBlockId) {
           this._requestCloseBlock(this.focusedBlockId, "pane");
         } else if (win) {
-          this._requestCloseWindow(this.activeSessionId, getWindowId(win), resolveTabLabel(win, Math.max(0, curIdx)));
+          this._requestCloseWindow(this.activeSessionId, getWindowId(win), this._tabLabel(win, Math.max(0, curIdx)));
         }
         break;
       }
@@ -5088,7 +5398,7 @@ export class RexRuneWorkspace {
         this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen });
         break;
       case "client.activity.toggle":
-        this._updateSettings({ sidebarOpen: true, sidebarTab: this.settings.sidebarTab === "state" ? "sessions" : "state" });
+        this._groupActivity(this.settings.sidebarTab === "state" && this.settings.sidebarOpen ? "sessions" : "state");
         break;
       case "client.settings": this._openSettings(); break;
       case "client.history.back": this._navigateHistory(-1); break;
@@ -5138,7 +5448,8 @@ export class RexRuneWorkspace {
   }
 
   _toast(message, tone = "info") {
-    if (this.onToast) {
+    if (this.slotClosed) return;
+    if (this.onToast && this.slots.selected === this) {
       this.onToast(message, tone);
       return;
     }
@@ -5168,25 +5479,66 @@ export class RexRuneWorkspace {
 
   // ---- Public Lifecycle API (for embedding host applications) ----
 
+  // Single-choice prompts from the embedding host use the same keyboard and
+  // resize behavior as the switcher. Choice IDs remain opaque to the terminal.
+  choose(title, choices) {
+    const slot = this.slots.selected;
+    if (!slot?.active || slot.slotClosed || slot.modals.isOpen() || slot.palette.isOpen() ||
+        slot.inlineRenameWindowId || !Array.isArray(choices) || !choices.length) return Promise.resolve(null);
+    slot.ctxMenu.close();
+    slot._resetInput();
+    return new Promise(resolve => {
+      slot.palette.open({
+        title: sanitizeDisplayText(title, "Choose an option"),
+        placeholder: "Filter choices…",
+        items: choices.map(({ id, label }) => ({
+          label: sanitizeDisplayText(label, "Option"), category: "Choice", action: () => resolve(id),
+        })),
+        onClose: () => {
+          slot._restoreTerminalFocus();
+          // An activation closes the palette just before its action runs.
+          queueMicrotask(() => resolve(null));
+        },
+      });
+    });
+  }
+
+  get disposed() { return this.slots.items.length === 0; }
+
   onActivate() {
+    for (const slot of this.slots.items) slot._activateSlot();
+  }
+
+  _activateSlot() {
     this.active = true;
+    this._paintFocus();
     this._syncVisualViewport();
     this.fitAllVisiblePanes();
     for (const p of this.panes.values()) p.dirty = true;
+    if (this.slots.selected !== this) return;
     if (this.settings.keepKeyboardOpen && this._keyboardWanted) this._showKeyboard();
     else this._restoreTerminalFocus();
   }
 
   onDeactivate() {
+    for (const slot of this.slots.items) slot._deactivateSlot();
+  }
+
+  _deactivateSlot() {
     this.active = false;
+    this._paintFocus();
     this._resetInput();
     if (!this.settings.keepKeyboardOpen) this._keyboardWanted = false;
-    this.closeModals();
+    this._closeSlotModals();
     if (document.activeElement === this.imeEl) this.imeEl.blur();
     this._syncVisualViewport();
   }
 
   closeModals() {
+    return this.slots.items.map(slot => slot._closeSlotModals()).some(Boolean);
+  }
+
+  _closeSlotModals() {
     let closed = false;
     if (this.ctxMenu.isOpen()) { this.ctxMenu.close(true); closed = true; }
     if (this.palette.isOpen()) { this.palette.close(); closed = true; }
@@ -5196,25 +5548,32 @@ export class RexRuneWorkspace {
   }
 
   refreshThemeAndFit() {
-    this._applySettingsToDom();
+    for (const slot of this.slots.items) slot._applySettingsToDom();
   }
 
   getThemeId() {
-    return this.settings?.themeId || "midnight";
+    return this.slots.selected?.settings.themeId || "midnight";
   }
 
   setThemeId(themeId) {
-    if (themeId && themeId !== this.settings?.themeId) {
-      this._updateSettings({ themeId });
-    }
+    if (themeId && themeId !== this.getThemeId()) this.slots.selected?._updateSettings({ themeId });
   }
 
   getAttentionSummary({ includeActive = false } = {}) {
-    return this.activity.globalSummary(this._allWindowSummaries(), includeActive ? null : this.activeWindowId);
+    return this.slots.summary(includeActive);
   }
 
   dispose() {
-    this.disposed = true;
+    for (const slot of this.slots.items) slot._disposeSlot();
+    this.slots.items.length = 0;
+    this.slots.selected = null;
+    this.slots.frame.remove();
+  }
+
+  _disposeSlot() {
+    this.slotClosed = true;
+    this._closeSlotModals();
+    this.connGen++;
     this._syncVisualViewport();
     this.input.dispose();
     cancelAnimationFrame(this.rafId);
@@ -5229,6 +5588,7 @@ export class RexRuneWorkspace {
     window.removeEventListener("resize", this._onVisualViewportChange);
     window.removeEventListener("orientationchange", this._onVisualViewportChange);
     window.removeEventListener("blur", this._onFocusLoss);
+    window.removeEventListener("focus", this._onFocusGain);
     document.removeEventListener("focusin", this._onFocusChange);
     document.removeEventListener("focusout", this._onFocusChange);
     document.removeEventListener("visibilitychange", this._onVisibility);

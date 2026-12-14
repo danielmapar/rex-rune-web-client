@@ -1,4 +1,4 @@
-/* Rex Rune 0.19.0 Midnight Design System — calm chrome, keyboard-first, zero animations on terminal content. */
+/* Rex Rune Web Midnight Design System — calm chrome, keyboard-first, zero animations on terminal content. */
 
 .rr-root {
   --rr-bg: #0D1117;
@@ -490,8 +490,11 @@
   border-radius: 8px;
   overflow: hidden;
 }
-.rr-pane.focused { border-color: color-mix(in srgb, var(--rr-accent) 70%, var(--rr-border)); }
-.rr-root[data-density="compact"] .rr-pane { border-radius: 0; border-color: transparent; }
+/* Keep the logical pane selection while the window or an overlay owns focus. */
+.rr-root.has-focus:not(.no-outline):not(:has(.rr-modal-backdrop:not([hidden]), .rr-palette-backdrop:not([hidden]), .rr-ctx-menu:not([hidden]))) .rr-pane.focused {
+  border-color: var(--rr-accent);
+}
+.rr-root[data-density="compact"] .rr-pane:not(.floating) { border-radius: 0; border-color: transparent; }
 .rr-pane.floating {
   position: absolute;
   z-index: 25;
@@ -546,8 +549,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 6px;
   background: var(--rr-surface);
   border-bottom: 1px solid var(--rr-border);
   font-size: 11.5px;
@@ -696,9 +699,10 @@
 .rr-ctx-menu {
   position: absolute;
   z-index: 100;
-  min-width: 210px;
-  max-width: 290px;
-  max-height: 82vh;
+  width: max-content;
+  min-width: min(210px, 95%);
+  max-width: min(360px, 95%);
+  max-height: min(82vh, 95%);
   overflow-y: auto;
   padding: 5px;
   border-radius: 9px;
@@ -1081,7 +1085,7 @@
 
 @media (max-width: 520px) {
   .rr-toolbar { gap: 4px; padding: 0 4px; }
-  .rr-host-select { max-width: 112px; padding: 4px 5px; }
+  .rr-host-select { max-width: 84px; padding: 4px 5px; }
   .rr-tabs { min-width: 140px; }
   .rr-hide-xs { display: none; }
 }
@@ -1094,3 +1098,73 @@
   .rr-tab-close { width: 28px; height: 28px; }
   .rr-side-tab, .rr-sess-row, .rr-ctx-item { min-height: 36px; }
 }
+
+/* Independent, connection-scoped slots. A single slot keeps the original shell. */
+.rr-workspace { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--rr-border); }
+.rr-slots { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; padding: 6px; }
+.rr-slot { min-height: 0; min-width: 0; container-type: inline-size; }
+.rr-slot:nth-child(3):last-child { grid-column: 1 / -1; }
+.rr-root.in-slot .rr-stage { padding: 0; }
+.rr-root.in-slot .rr-pane:not(.floating) { border-radius: 0; }
+.rr-root.in-slot .rr-toolbar { gap: 4px; padding-inline: 4px; }
+.rr-root.in-slot .rr-host-select { max-width: 24%; }
+.rr-root.in-slot :is([data-rr-ctl="split-right"], [data-rr-ctl="split-down"], [data-rr-ctl="find-btn"], [data-rr-ctl="settings-btn"]) { display: none; }
+.rr-shared-controls { display: none; }
+@container (min-width: 560px) {
+  .rr-root.shared-header .rr-shared-controls { display: flex; }
+  .rr-root.shared-header .rr-pane:not(.floating) .rr-pane-header { display: none; }
+}
+@container (max-width: 540px) {
+  .rr-root.in-slot .rr-identity { display: none; }
+  .rr-root.in-slot .rr-sidebar { position: absolute; inset: 40px auto 0 0; z-index: 40; }
+  .rr-root.in-slot .rr-sidebar-backdrop:not([hidden]) { display: block; position: absolute; inset: 40px 0 0; z-index: 38; background: #0006; }
+  .rr-settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .rr-settings-nav { flex-direction: row; overflow-x: auto; }
+  .rr-setting-row { flex-wrap: wrap; }
+}
+@media (max-width: 800px) {
+  .rr-slots { grid-template-columns: minmax(0, 1fr); }
+}
+.rr-toolbar > button, .rr-pane-header > button { flex-shrink: 0; }
+.rr-identity, .rr-pin {
+  font: inherit; font-size: 12px; font-weight: 600;
+  color: var(--rr-fg); background: transparent; border: 0; border-radius: 4px;
+  text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
+  max-width: 15%; padding: 5px; cursor: pointer;
+}
+.rr-identity:hover, .rr-pin:hover { background: var(--rr-elevated); }
+.rr-pins { display: flex; gap: 4px; background: var(--rr-surface); overflow-x: auto; scrollbar-width: none; }
+.rr-pins[hidden], .rr-root .rr-btn[hidden] { display: none; }
+.rr-toolbar .rr-pins { max-width: 24%; }
+.rr-pin { flex: none; max-width: 175px; padding: 6px 10px; }
+.rr-pin[aria-current=true] { color: var(--rr-accent); background: var(--rr-bg); }
+.rr-host-select { min-width: 60px; max-width: min(18%, 190px); }
+.rr-side-host { display: flex; align-items: center; gap: 7px; padding: 5px 8px; font-size: 12px; }
+.rr-sess-row, .rr-side-tab, .rr-state-row, .rr-side-host { flex-shrink: 0; }
+.rr-side-body button:focus { outline-offset: -2px; }
+.rr-copy-status { font: 600 11px monospace; color: var(--rr-accent); white-space: nowrap; }
+.rr-root:not(.reveal-headers) .rr-pane:not(.focused, :hover, :focus-within, .floating) .rr-pane-header .rr-icon-btn { opacity: 0; }
+.rr-root[data-density=compact] .rr-pane.floating { border: 1px solid var(--rr-muted); border-radius: 6px; }
+.rr-divider { touch-action: none; }
+.rr-divider::before { content: ""; position: absolute; inset: 0; }
+.rr-divider.axis-horizontal::before { inset-inline: -2px; }
+.rr-divider.axis-vertical::before { inset-block: -2px; }
+.rr-settings-search { flex: none; }
+.rr-settings-results { display: flex; flex-direction: column; max-height: 16vh; overflow-y: auto; flex-shrink: 0; }
+.rr-settings-results[hidden] { display: none; }
+.rr-settings-results button { flex: none; }
+.rr-settings-layout { min-height: 0; }
+.rr-settings-body { min-height: min(240px, 38vh); padding: 3px 8px 3px 3px; }
+.rr-setting-row { flex-shrink: 0; flex-wrap: wrap; }
+.rr-setting-row .rr-select { max-width: 100%; min-width: min(190px, 100%); }
+.rr-modal, .rr-modal.wide, .rr-palette-dialog { max-width: 100%; max-height: min(90vh, 100%); }
+.rr-palette-row { flex-shrink: 0; }
+@media (max-width: 800px) {
+  .rr-identity { display: none; }
+}
+@media (max-width: 520px) {
+  .rr-toolbar:has(.rr-copy-status:not([hidden])) .rr-host-select { display: none; }
+  .rr-copy-chip > span { display: none; }
+}
+.rr-pins .rr-pin:focus-visible { outline: 2px solid var(--rr-accent); outline-offset: -2px; }
+.rr-pins .rr-pin { box-sizing: border-box; }

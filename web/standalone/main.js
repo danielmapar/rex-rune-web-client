@@ -27,6 +27,7 @@ const transport = mode === "gateway"
 
 const app = mountRexRuneClient(document.getElementById("app"), {
   transport,
+  manifestUrl: "../../dist/manifest.json",
   wasmUrl: safeSameOriginUrl(params.get("wasm"), "../../target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm"),
   onTitleChange: (title) => { document.title = title; },
 });

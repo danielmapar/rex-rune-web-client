@@ -1,6 +1,33 @@
 # Rex Rune Web Client
 
-An ultra-fast, decoupled browser client for [Superlogical Rex](https://www.superlogical.com/rex/) (API Revision 31 / Rex 1.0.1) built with **Rust WebAssembly (`wasm32-unknown-unknown` + `simd128`)** and a **Zero-Copy WebGL2 Instanced Glyph-Atlas Renderer** (with a 2-pass run-batched Canvas2D fallback), delivering 1:1 workflow parity with **Rex Rune 0.19.0**.
+> **Independent project.** This web client is separate from [Rex Rune](https://github.com/shuv1337/rex-rune). It is not part of Rex Rune and is not maintained by its developers. Please [report web client bugs and request features here](https://github.com/danielmapar/rex-rune-web-client/issues).
+
+A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway using the Rex 1.0.1 API (revision 31).
+
+## What's new in web client 0.2.0
+
+See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0) and [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1).
+
+- **Workspace slots** — Open **⋯** and choose a host under **Add workspace slot**. Up to four slots can run side by side, each with its own connection, session, tab strip and terminal input. Use **⋯** to swap slots, switch sessions or split the focused pane. **Close slot** disconnects that view and leaves the remote session running. **Close pane** ends its process.
+- **Tabs and focus** — Right-click a tab to pin it to the toolbar, mute it or move it between sessions on that host. Drag tabs to reorder them, double-click to rename and middle-click to close. Title and status changes keep the selected tab visible. Switching apps closes context menus and clears the focus outline. Other dialogs stay open. Terminal escape sequences cannot write to the clipboard.
+- **Panes** — Hover a header for controls or choose **Reveal pane headers**. A single pane in a wide slot shares the slot header. Double-click a divider to restore a 50/50 split. Click **Zoomed** to bring back the other panes. Compact mode keeps floating edges visible. Copy Mode shows the selection style and pending keys, including on narrow screens.
+- **Activity** — Use **Ctrl+Shift+A**, then ↑/↓ to select a tab. Switch between **By session** and **By priority** with ←/→ or the sidebar buttons. Enter opens the same selection even after regrouping.
+- **Settings** — Search by control name, press Enter to jump to it, and choose a local monospace font or theme without leaving Settings. **Updates** checks the host's web manifest when opened. If a newer web client is deployed, **Reload to finish** reconnects the page. Local slots and selections reset.
+
+The browser uses the host's authenticated HTTP/WebSocket gateway. Native display drivers, desktop window management, the Rune toolkit and desktop installer remain specific to the desktop app. The web client does not install software, scan a tailnet or run SSH in the browser.
+
+## Gateway configuration
+
+The gateway controls which targets the user can access. Use the exported `filterTargets` before probing discovered targets and when preparing the host list. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target.
+
+For a Rex-only SSH gateway, an operator can run the optional [OpenSSH helper](scripts/forward-rex.mjs) on a Unix gateway host with Node.js. Configure a trusted SSH alias and host key first. Use an unused path in a private directory owned by the gateway user.
+
+```sh
+socket_dir=$(mktemp -d)
+node scripts/forward-rex.mjs my-rex-alias "$socket_dir/rex.sock"
+```
+
+The helper asks Rex for its primary Unix listener with autostart disabled and uses command-free OpenSSH forwarding. Pass the remote socket as a third argument to skip discovery. Map the local socket to an allowed gateway target and keep the helper running while connected. Supply arguments only from trusted operator configuration. Never pass browser input or expose socket paths to the browser.
 
 ## Architecture
 
@@ -10,42 +37,42 @@ An ultra-fast, decoupled browser client for [Superlogical Rex](https://www.super
   - Deterministic `GHOSTSNP` v1 binary snapshot framing with full `(type || len || payload)` Castagnoli CRC-32C verification (tested against official RFC 3720 Appendix B.4 vectors; zero checksums rejected and parser reset on checksum failure) + nonce-authenticated `ESC _ rex1;<nonce>;<json> ESC \` APC demuxer.
   - Boyer-Moore-Horspool scrollback search engine with linear-time O(N) KMP streaming wrapped-paragraph scanning (precomputing the KMP LPS table once per search across all wrapped paragraphs), exact cross-row wrapped highlighting (excluding early-wrap padding), and full Vim Copy Mode state machine (`hjkl`, `w/b/e`, `v/V/Ctrl+V`, numeric counts like `2yy`, `/` & `?` search handoff, `y` yank, zero PTY leaks).
 - **`crates/rex-rune-wasm` (zero `unsafe { ... }` blocks, zero `wasm-bindgen` glue)**:
-  - Compiles in `~1s` to a **50.6 KiB gzipped** (`128.7 KiB` / `131,817` bytes raw) WebAssembly module.
+  - Compiles in `~1s` to a **50.6 KiB gzipped** (`128.9 KiB` / `132,033` bytes raw) WebAssembly module.
   - Fail-closed `8 MiB` I/O buffer bounds on every exported entry point and flat `#[repr(C)]` 16-byte `Cell` linear memory streamed directly to WebGL2 (`Uint32Array` view over `wasm.memory.buffer` → `gl.bufferSubData` → `gl.drawArraysInstanced`, full 16-bit atlas slots starting at `min(2048, MAX_TEXTURE_SIZE)` with strict physical `MAX_TEXTURE_SIZE` bounds enforcement, on-demand growth up to `4096×4096`, multi-pass overflow batching so visible glyphs are never dropped at `1×`/`2×`/`3×` DPR, and deliberate Canvas2D fallback if GPU texture limits cannot hold the atlas or on context loss).
 - **`web/src/` (Zero-framework ESM, zero external CDN dependencies)**:
   - Canonical Rex 1.0.1 API Revision 31 schema adapters (`rex-schema.js`) and pluggable transports (`GatewayRexTransport` requiring explicit endpoints with direct Rex + gateway `rex.event` unwrapping for real `block_event` / `session_event` frames, `MockRexTransport` with rev-31 validation, or custom adapter).
-  - Complete Rex Rune 0.19.0 UX: single working toolbar, right-click menus on tabs/sessions/panes, inline tab renaming, recursive splits + pointer drag-resize + draggable/resizable/minimizable floating panes (with `session.move_block` docking for server-managed floats), fuzzy Command Palette (`Ctrl+Shift+P`), Session Switcher (`Ctrl+K`), Undo Close (`Ctrl+Shift+U`), Scrollback Search (`Ctrl+Shift+F`), Vim Copy Mode (`Ctrl+Shift+X`), OSC 133 prompt jumping, Activity Center (`By state` / `Sessions`, startup `program_status` sync, multi-record OSC 7501 & `program_status_removed` `{ ids }`, and Rex string `progress_report` states), Listening Ports (joining top-level `processes[]` by `pid` + partial/unsupported/truncated notices), Program Resume (with `Untrusted` badges for non-`trusted === true` records & POSIX-quoted commands), Remote Directory Picker (`file://` `pwd` decoding & unsafe-name blocking), 18 WCAG-AA audited Rex Rune themes (Midnight default) + Ghostty theme import, strict zero-`'unsafe-inline'` CSP standalone harness, and accessible Settings (`Ctrl+,`).
+  - Terminal workflows include a single working toolbar, right-click menus on tabs/sessions/panes, inline tab renaming, recursive splits + pointer drag-resize + draggable/resizable/minimizable floating panes (with `session.move_block` docking for server-managed floats), fuzzy Command Palette (`Ctrl+Shift+P`), Session Switcher (`Ctrl+K`), Undo Close (`Ctrl+Shift+U`), Scrollback Search (`Ctrl+Shift+F`), Vim Copy Mode (`Ctrl+Shift+X`), OSC 133 prompt jumping, Activity Center (`By priority` / `By session`, startup `program_status` sync, multi-record OSC 7501 & `program_status_removed` `{ ids }`, and Rex string `progress_report` states), Listening Ports (joining top-level `processes[]` by `pid` + partial/unsupported/truncated notices), Program Resume (with `Untrusted` badges for non-`trusted === true` records & POSIX-quoted commands), Remote Directory Picker (`file://` `pwd` decoding & unsafe-name blocking), 18 WCAG-AA audited Rex Rune themes (Midnight default) + Ghostty theme import, strict zero-`'unsafe-inline'` CSP standalone harness, and accessible Settings (`Ctrl+,`).
 
-## Empirical Browser Benchmarks (Headless Chromium 156 · ANGLE SwiftShader)
+## Browser benchmarks
 
-Reproducible via `npm run bench` (see [`benchmarks/results.json`](benchmarks/results.json)). Every engine runs in **one fresh Chromium `BrowserContext` per trial** (warmup + strict **3-trial median**, failing fast on any non-finite value, error, or inconsistent match count) under **Headless Chromium ANGLE SwiftShader software WebGL2**:
+Run `npm run build` and `npm run bench` after installing the benchmark dependencies. The [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
 
-| Engine | Gzipped Bundle | B1: 10 MiB ANSI Parse / Render+rAF | B2: 120×40 TUI Frame p99 *(p50)* † | B5: 120×40 Unicode/CJK Frame p99 † | B3: 50k-Line Search (matches) | B4: 4-Pane 100 Bursts (end-barrier) |
-|---|---:|---:|---:|---:|---:|---:|
-| **`rex-rune-wasm` (Rust WASM + WebGL2)** | **61.5 KiB** *(143.6 KiB full UI)* | **68.8 ms** (`145.6 MiB/s`) / **69.7 ms** (`143.8 MiB/s` · `150.7 MB/s`) | **0.2 ms** *(0.0 ms)* *(49.7 ms 1px SwiftShader readback)* | **1.0 ms** *(p50 0.2 ms)* | **9.9 ms** (250/250) | **391.2 ms** (`0.1 ms` burst p99) |
-| **`rex-rune-wasm` (Rust WASM + Canvas2D)** | **64.8 KiB** *(fallback dep set)* | **60.6 ms** (`165.3 MiB/s`) / **64.4 ms** (`155.6 MiB/s` · `163.1 MB/s`) | **1.5 ms** *(0.5 ms)* | **72.0 ms** *(p50 1.2 ms)* | **5.6 ms** (250/250) | **33.7 ms** (`0.1 ms` burst p99) |
-| `@xterm/xterm@6.0` (DOM baseline) | 101.2 KiB *(engine + search + CSS)* | 288.3 ms (`34.8 MiB/s`) / 294.1 ms (`34.1 MiB/s` · `35.7 MB/s`) | 6.2 ms *(4.3 ms)* | 14.2 ms *(p50 4.4 ms)* | 97.0 ms (250/250) | 35.6 ms (`0.1 ms` burst p99) |
-| `@xterm/xterm@6.0` + `@xterm/addon-webgl` | 136.2 KiB *(engine + webgl + search + CSS)* | 1262.7 ms (`7.9 MiB/s`) / 1263.3 ms (`7.9 MiB/s` · `8.3 MB/s`) | 20.5 ms *(4.3 ms)* | 7.3 ms *(p50 4.3 ms)* | 101.3 ms (250/250) | 66.2 ms (`0.1 ms` burst p99) |
-| `ghostty-web@0.4` (`libghostty-vt` WASM + Canvas2D) | 188.1 KiB *(JS w/ embedded WASM)* | 148.4 ms (`67.5 MiB/s`) / 161.1 ms (`62.2 MiB/s` · `65.2 MB/s`) | 0.2 ms *(0.1 ms)* | 0.2 ms *(p50 0.1 ms)* | 11.2 ms *(3/250)* | 20.6 ms (`0.2 ms` burst p99) |
-| `restty@0.3` (`libghostty-vt` WASM + WebGPU/WebGL2) | 839.9 KiB *(imported xterm.js + 4 chunks)* | *N/A (`0.3 ms` async queue only)* | *N/A* | *N/A* | *N/A* | *N/A* |
+| Engine | Gzip KiB | 10 MiB parse | Parse + frame | TUI p99 | CJK p99 | Search 50k lines | Hits | Four panes, 100 bursts |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| rex-rune-wasm (webgl2) | 62 | 169 | 170.1 | 0.4 | 5 | 18.2 | 250 | 31.7 |
+| rex-rune-wasm (canvas2d) | 65.6 | 124.2 | 134.1 | 4.7 | 210.5 | 8 | 250 | 8.5 |
+| xterm@6.0 (DOM baseline) | 101.2 | 1238.4 | 1241.1 | 14.9 | 48.6 | 204.6 | 250 | 95.8 |
+| xterm@6.0 + WebGL2 | 136.2 | 2280.9 | 2319.1 | 34.1 | 9.9 | 242.6 | 250 | 804.4 |
+| ghostty-web@0.4 | 188.1 | 301.6 | 324.2 | 0.3 | 0.4 | 21.6 | 3 | 38.7 |
+| restty@0.3 | 839.9 | — | — | — | — | — | — | — |
 
-> **Benchmark methodology & honesty notes:**
-> - **Software GPU disclosure:** Headless Chromium runs WebGL2 on CPU via ANGLE SwiftShader (no hardware GPU is measured in this table). In B2, `rex-rune-wasm` WebGL2 also measures 1×1 `gl.readPixels` full software rasterization separately (`49.7 ms` p50 covering feed + render + SwiftShader readback).
-> - **† Per-engine B2/B5 API boundary disclosure:** B1 (`render + rAF`) and B4 (tight-loop 100-burst queueing followed by completion + `rAF`) use symmetric end-to-end barriers across engines. By contrast, B2 and B5 measure each engine's native per-frame API: `rex-rune-wasm` explicitly invokes `wasm.feed` + `renderer.render`, `@xterm/xterm` awaits `term.write(frame, cb)` (which includes its internal async write-batching timer, ~4 ms floor per awaited write), and `ghostty-web` executes synchronous WASM `term.write` while deferring Canvas2D drawing to `rAF`.
-> - **Apples-to-apples speedups:** On completed 10 MiB ANSI VT ingestion + `requestAnimationFrame` (B1), `rex-rune-wasm` delivers **4.2–19.6× higher throughput** than `@xterm/xterm@6.0` and **2.3–2.5× higher throughput** than `ghostty-web@0.4`. On 50,000-line scrollback search (B3), Rust WASM BMH search is **9.8–18.1× faster** in the recorded 3-trial run (`benchmarks/results.json`) than `@xterm/addon-search` with exact `250/250` matches (`ghostty-web@0.4` retained only `3/250` matches despite requesting `scrollback: 60000`).
-> - **`restty@0.3`:** Its `xterm` compatibility wrapper resolves `write()` callbacks synchronously after enqueuing into an asynchronous `pendingOutput` buffer, so synchronous parse/render throughput is marked `N/A` rather than misrepresented. Bundle size reflects the exact 5 files imported by `restty/dist/xterm.js` (`839.9 KiB` gzip).
-> - **Palette fuzzy matching:** Benchmarking the production `fuzzyScore` in `web/src/protocol.js` (2,000 UI strings × 5 queries = 10,000 comparisons, 3-trial median, `6,229/6,229` identical hits) confirms V8 JIT JS (`5.4 ms`) beats single-call JS→WASM UTF-8 marshalling (`31.6 ms`), so Command Palette fuzzy search intentionally stays in V8 JS while all binary VT/search/copy-mode workloads run in Rust WASM.
+The production web client totals **141.4 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. The median through the next animation frame was **29.6 ms**.
+
+- Parse + frame and the four-pane burst test include a final animation frame. The TUI and CJK columns measure each engine's submit or callback API. Those APIs can defer drawing. A separate synchronous 1-pixel WebGL2 readback took 127.4 ms at the median on SwiftShader.
+- The search has 250 expected hits. The ghostty-web run retained only three. The restty wrapper acknowledged queued input before processing it, so completion times are unavailable.
+- For 10,000 fuzzy comparisons, JavaScript took 8.8 ms and individual WebAssembly calls took 92.5 ms. Both returned 6,229 hits.
 
 ## Quick Start
 
 ```bash
 npm ci                                  # Installs test tools and the pinned esbuild minifier
-npx playwright install chromium webkit  # Browser binaries for first run
+npx playwright install chromium webkit firefox  # Browser binaries for first run
 npm run build                           # Builds wasm32-unknown-unknown (+simd128) & SHA-256 verified dist/manifest.json
 npm run test:rust                       # cargo clippy -D warnings + cargo test (18 Rust core & WASM tests)
 npm run test:unit                       # Node WASM + rev-31 schema + transport + security + memory bound unit tests
-npm run test:e2e                        # Headless Chromium Playwright E2E + axe-core accessibility suite (13 suites)
-npm run test:e2e -- --webkit            # Mobile keyboard checks on WebKit
+npm run test:e2e                        # Chromium workspace, mobile, gateway and accessibility tests
+npm run test:e2e -- --webkit            # WebKit workspace and mobile keyboard tests
+npm run test:e2e -- --firefox           # Firefox workspace tests
 (cd benchmarks && npm install) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
 ```
 
@@ -75,11 +102,18 @@ For device verification, take control in portrait, type and compose text near th
       wsBaseUrl: "/api/v2/terminal/ws",
     }),
     wasmUrl: "/assets/rex-rune/rex_rune_wasm.wasm",
+    manifestUrl: "/assets/rex-rune/manifest.json",
     onAttentionChange: (summary) => console.log("Attention:", summary),
     onTitleChange: (title) => { document.title = title; },
   });
 </script>
 ```
+
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. It trusts the host's version metadata and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+
+For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
+
+Use revalidation for the manifest and unversioned files, or serve versioned asset directories with a stable manifest URL. Each connection has its own idle timeout, so using one slot does not silently extend another host's login.
 
 If the host owns a full-page shell, supply `onViewportChange({ height, offsetTop, scale, keyboardOpen })`. While open, position the shell at `offsetTop` with a fixed height of `height` CSS pixels and let the terminal fill the space below the host header. Restore the shell when `keyboardOpen` is false, including on deactivation and disposal. Without this callback, the workspace positions itself within the visible area.
 

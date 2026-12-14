@@ -4,6 +4,7 @@
 // verifies SHA-256 read-back inside staging BEFORE touching dist/, then swaps atomically
 // with rollback protection so a rename failure can never leave dist/ missing.
 
+import { CLIENT_VERSION } from "../web/src/updates.js";
 import { transformSync } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -26,7 +27,10 @@ execFileSync("cargo", ["build", "--target", "wasm32-unknown-unknown", "--release
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 
+if (pkg.version !== CLIENT_VERSION) throw new Error("Web client version mismatch");
+
 const filesToCopy = [
+  [path.join(ROOT, "web/src/updates.js"), "updates.js"],
   [WASM_SRC, "rex_rune_wasm.wasm"],
   [path.join(ROOT, "web/src/wasm-bridge.js"), "wasm-bridge.js"],
   [path.join(ROOT, "web/src/renderer-webgl2.js"), "renderer-webgl2.js"],
@@ -45,6 +49,7 @@ const filesToCopy = [
   [path.join(ROOT, "web/src/ui/modals.js"), "ui/modals.js"],
   [path.join(ROOT, "web/src/ui/keybar.js"), "ui/keybar.js"],
   [path.join(ROOT, "web/src/ui/terminal-input.js"), "ui/terminal-input.js"],
+  [path.join(ROOT, "web/src/ui/slots.js"), "ui/slots.js"],
   [path.join(ROOT, "web/src/ui/workspace.js"), "ui/workspace.js"],
 ];
 

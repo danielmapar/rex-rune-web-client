@@ -432,6 +432,20 @@ pub extern "C" fn term_selected_text(handle: u32) -> usize {
     })
 }
 
+/// The low 16 bits hold the repeat count, followed by the pending g/y prefix.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn term_copy_mode_pending(handle: u32) -> u32 {
+    STATE.with(|s| {
+        let st = s.borrow();
+        let Some(t) = st.get(handle) else {
+            return 0;
+        };
+        let mode = t.copy_mode();
+        mode.count as u32 | (u32::from(mode.pending_g) << 16) | (u32::from(mode.pending_y) << 17)
+    })
+}
+
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn term_copy_mode_enter(handle: u32) {

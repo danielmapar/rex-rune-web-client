@@ -2,7 +2,8 @@
 // Consumed both by standalone deployments and embedded host applications.
 
 import { RexRuneWorkspace } from "./ui/workspace.js";
-export { GatewayRexTransport, MockRexTransport } from "./transport.js";
+export { CLIENT_VERSION } from "./updates.js";
+export { GatewayRexTransport, MockRexTransport, filterTargets } from "./transport.js";
 export { REX_THEMES, getThemeById, parseGhosttyTheme } from "./themes.js";
 export { loadRexRuneWasm } from "./wasm-bridge.js";
 export {
@@ -46,12 +47,13 @@ export {
 } from "./protocol.js";
 
 /**
- * Mounts a full Rex Rune 0.19.0 browser terminal workspace into `container`.
+ * Mounts a full Rex Rune Web browser terminal workspace into `container`.
  *
  * @param {HTMLElement} container
  * @param {object} options
  * @param {object} options.transport - GatewayRexTransport, MockRexTransport, or custom adapter
  * @param {string|Uint8Array} [options.wasmUrl] - URL or raw bytes of rex_rune_wasm.wasm
+ * @param {string} [options.manifestUrl] Same-origin web client deployment manifest for Settings → Updates.
  * @param {function} [options.onToast]
  * @param {function} [options.onAttentionChange]
  * @param {function} [options.onTitleChange]

@@ -753,3 +753,17 @@ test("WASM streaming resize memory bounds (narrow + widen), KMP wrapped search &
     wasm.freeTerminal(h);
   }
 });
+
+test("WASM Copy Mode reports pending counts and prefixes until consumed or cancelled", async () => {
+  const wasm = await loadRexRuneWasm(WASM_BYTES);
+  const h = wasm.createTerminal(80, 24, 100);
+  try {
+    wasm.enterCopyMode(h);
+    for (const [key, expected] of [["2", "2"], ["y", "2y"], ["Escape", ""], ["g", "g"], ["g", ""]]) {
+      wasm.copyModeKey(h, key);
+      assert.equal(wasm.copyModePending(h), expected);
+    }
+  } finally {
+    wasm.freeTerminal(h);
+  }
+});

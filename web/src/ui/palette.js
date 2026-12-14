@@ -46,7 +46,16 @@ export class PaletteController {
     this.selectedIdx = 0;
     this.onCloseCallback = null;
 
-    this.inputEl.addEventListener("input", () => this._renderList());
+    this.resize = new ResizeObserver(() => {
+      if (this.isOpen()) this._highlightSelected();
+    });
+    this.resize.observe(this.listEl);
+
+    this.inputEl.addEventListener("input", () => {
+      this.selectedIdx = 0;
+      this.listEl.scrollTop = 0;
+      this._renderList();
+    });
 
     // Bind keyboard navigation & focus trap on the entire dialog so Tab never traps Escape!
     this.dialogEl.addEventListener("keydown", (ev) => {
@@ -138,7 +147,8 @@ export class PaletteController {
         tabindex: "-1",
         "aria-selected": String(idx === this.selectedIdx),
         class: `rr-palette-row${idx === this.selectedIdx ? " active" : ""}`,
-        onMouseEnter: () => {
+        onPointermove: ev => {
+          if (ev.pointerType !== "mouse" || ev.buttons || !(ev.movementX || ev.movementY)) return;
           this.selectedIdx = idx;
           this._highlightSelected();
         },
@@ -169,6 +179,7 @@ export class PaletteController {
   }
 
   dispose() {
+    this.resize.disconnect();
     this.backdropEl.remove();
   }
 }
