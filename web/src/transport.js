@@ -137,10 +137,11 @@ export function unwrapRexEventFrame(msg) {
  * Callers must pass explicit `targetsUrl` and `wsBaseUrl` endpoints.
  */
 export class GatewayRexTransport {
-  constructor({ targetsUrl, wsBaseUrl } = {}) {
+  constructor({ targetsUrl, wsBaseUrl, allowChoices = false } = {}) {
     if (!targetsUrl || !wsBaseUrl) {
       throw new Error("GatewayRexTransport requires explicit targetsUrl and wsBaseUrl");
     }
+    this.allowChoices = allowChoices === true;
     this.targetsUrl = targetsUrl;
     this.wsBaseUrl = wsBaseUrl;
     this.ws = null;
@@ -163,7 +164,25 @@ export class GatewayRexTransport {
   }
 
   fork() {
-    return new GatewayRexTransport({ targetsUrl: this.targetsUrl, wsBaseUrl: this.wsBaseUrl });
+    return new GatewayRexTransport({ targetsUrl: this.targetsUrl, wsBaseUrl: this.wsBaseUrl, allowChoices: this.allowChoices });
+  }
+
+  // Optional gateway extension. Only accept top-level messages from the
+  // authenticated gateway, never Rex events or terminal escape sequences.
+  async _requestChoice(ws, { id, title, choices }) {
+    const token = value => typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,96}$/.test(value);
+    const label = text => typeof text === "string" && text.length <= 256 && text.trim();
+    if (!token(id) || !label(title) || !Array.isArray(choices) || !choices.length || choices.length > 100 ||
+        !choices.every(item => token(item?.id) && label(item.label)) ||
+        new Set(choices.map(item => item.id)).size !== choices.length) return;
+    let result = null;
+    try {
+      const answer = await this.handlers.onChoice?.(title, choices);
+      if (choices.some(item => item.id === answer)) result = answer;
+    } catch { /* cancellation */ }
+    if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "choice.result", id, result })); } catch { /* connection closed */ }
+    }
   }
 
   async listTargets() {
@@ -220,7 +239,10 @@ export class GatewayRexTransport {
         return;
       }
 
-      if (msg.type === "ready") {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "choice.request" && this.allowChoices) {
+        void this._requestChoice(ws, msg);
+      } else if (msg.type === "ready") {
         this.handlers.onState("connected");
         this.handlers.onReady({
           client_id: msg.server?.client_id || msg.server?.client?.id || msg.client_id || null,

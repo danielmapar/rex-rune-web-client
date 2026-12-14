@@ -1,6 +1,6 @@
 // High-DPI 2-Pass Run-Batched Canvas2D fallback renderer with full visual parity:
 // - Pass 1 paints all cell backgrounds (including wide CJK/emoji trailing cells) so wide glyphs are never clipped
-// - Pass 2 batches contiguous narrow ASCII runs sharing (fg, style, dim) into single fillText calls for low p99 latency
+// - Pass 2 batches contiguous narrow monospace runs sharing (fg, style, dim) into single fillText calls for low p99 latency
 // - Supports underline, dim, strikethrough, and DECSCUSR block/underline/bar/hollow-unfocused cursors
 
 import { MODE_CURSOR_VISIBLE } from "./wasm-bridge.js";
@@ -39,6 +39,8 @@ export class Canvas2DTerminalRenderer {
   }
 
   _measure() {
+    // At most 160 box/block glyphs per style. Re-measure on font or DPI changes.
+    this._boxAdvances = Array.from({ length: 4 }, () => new Int8Array(160));
     this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     for (let s = 0; s < 4; s++) {
       const bold = (s & 1) ? "700 " : "400 ";
@@ -260,8 +262,22 @@ export class Canvas2DTerminalRenderer {
         const isDim = (flags & 8) !== 0;
         const isWide = (flags & 64) !== 0;
 
-        // Batch narrow printable ASCII runs ONLY when this font style's measured advance matches cellCssW (zero grid drift!).
-        if (!isWide && cp >= 33 && cp <= 126 && this._styleBatchable[style]) {
+        // A fallback font may use different advances even for nominally
+        // narrow box glyphs. Only batch exact matches to avoid cumulative drift.
+        let batchable = cp >= 33 && cp <= 126;
+        if (cp >= 0x2500 && cp <= 0x259f && !isWide) {
+          const advances = this._boxAdvances[style];
+          const index = cp - 0x2500;
+          if (advances[index] === 0) {
+            ctx.save();
+            ctx.font = this._fonts[style];
+            const width = ctx.measureText(String.fromCharCode(cp)).width;
+            ctx.restore();
+            advances[index] = Math.abs(width - cw) < 0.0001 ? 1 : -1;
+          }
+          batchable = advances[index] === 1;
+        }
+        if (!isWide && batchable && this._styleBatchable[style]) {
           if (
             runStart >= 0 &&
             runStart + runText.length === c &&

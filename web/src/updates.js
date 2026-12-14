@@ -1,6 +1,6 @@
 // The build checks this value against package.json. Compare the running code
 // with the host's deployment, never with the desktop project's releases.
-export const CLIENT_VERSION = "0.2.0";
+export const CLIENT_VERSION = "0.2.1";
 
 export async function deployedVersion(manifestUrl) {
   const url = new URL(manifestUrl, location.href);
@@ -11,6 +11,22 @@ export async function deployedVersion(manifestUrl) {
   if (data?.package !== "rex-rune-web-client" || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(data.version) ||
       !/^[a-f0-9]{64}$/.test(data.files?.["rex-rune-client.js"]?.sha256)) {
     throw new Error("Invalid deployment manifest");
+  }
+  if (isUpgrade(data.version)) {
+    // Check the deployed build before offering a reload. Only read known
+    // public asset names, never URLs or arbitrary paths from a manifest.
+    await Promise.all(["rex-rune-client.js", "updates.js", "ui/workspace.js", "transport.js",
+      "rex-rune.css", "rex_rune_wasm.wasm"].map(async name => {
+      const file = data.files[name];
+      if (!/^[a-f0-9]{64}$/.test(file?.sha256) || !Number.isSafeInteger(file?.bytes) ||
+          file.bytes <= 0 || file.bytes > 8 * 1024 * 1024) throw new Error("Invalid deployment asset");
+      const asset = await fetch(new URL(name, url), { cache: "reload", redirect: "error", credentials: "same-origin" });
+      if (!asset.ok) throw new Error("Incomplete deployment");
+      const bytes = await asset.arrayBuffer();
+      if (bytes.byteLength !== file.bytes) throw new Error("Deployment size mismatch");
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      if (Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") !== file.sha256) throw new Error("Deployment digest mismatch");
+    }));
   }
   return data.version;
 }

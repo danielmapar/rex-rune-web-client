@@ -86,3 +86,46 @@ test("closing a mock slot cancels its queued handshake and output", async () => 
   t.disconnect();
   await Promise.resolve();
 });
+
+test("gateway probes only allowed non-relay entries and publishes no private transport data", async () => {
+  const { discoverTargets } = await import("../../scripts/gateway-targets.mjs");
+  const probed = [];
+  const result = await discoverTargets([
+    { id: "personal", ExitNodeOption: true, socket: "/private/host.sock" },
+    { id: "relay", tags: ["tag:mullvad-exit-node"] }, { id: "other", label: "Offline" },
+  ], async t => {
+    probed.push(t.id);
+    if (t.id === "other") throw new Error("offline");
+    return true;
+  });
+  assert.deepEqual(probed, ["personal", "other"]);
+  assert.deepEqual(result, [
+    { id: "personal", label: "personal", available: true }, { id: "other", label: "Offline", available: false },
+  ]);
+});
+
+test("a mixed deployment cannot offer a reload and paths in the manifest cannot trigger requests", async t => {
+  const { deployedVersion } = await import("../../dist/updates.js");
+  const oldLocation = globalThis.location;
+  globalThis.location = new URL("https://example.org/terminal");
+  t.after(() => {
+    if (oldLocation === undefined) delete globalThis.location;
+    else globalThis.location = oldLocation;
+  });
+  const dir = new URL("../../dist/", import.meta.url);
+  const manifest = JSON.parse(fs.readFileSync(new URL("manifest.json", dir)));
+  manifest.version = "999.0.0";
+  manifest.files["../unexpected"] = manifest.files["updates.js"];
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    assert.equal(opts.redirect, "error");
+    paths.push(url.pathname);
+    if (url.pathname === "/assets/manifest.json") return Response.json(manifest);
+    assert.equal(opts.cache, "reload");
+    return new Response(fs.readFileSync(new URL(url.pathname.slice("/assets/".length), dir)));
+  });
+  assert.equal(await deployedVersion("/assets/manifest.json"), manifest.version);
+  manifest.files["updates.js"].sha256 = "0".repeat(64);
+  await assert.rejects(deployedVersion("/assets/manifest.json"), /digest mismatch/);
+  assert.ok(paths.every(name => name.startsWith("/assets/")));
+});

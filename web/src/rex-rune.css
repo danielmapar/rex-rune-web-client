@@ -1143,7 +1143,9 @@
 .rr-sess-row, .rr-side-tab, .rr-state-row, .rr-side-host { flex-shrink: 0; }
 .rr-side-body button:focus { outline-offset: -2px; }
 .rr-copy-status { font: 600 11px monospace; color: var(--rr-accent); white-space: nowrap; }
-.rr-root:not(.reveal-headers) .rr-pane:not(.focused, :hover, :focus-within, .floating) .rr-pane-header .rr-icon-btn { opacity: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .rr-root:not(.reveal-headers) .rr-pane:not(.focused, :hover, :focus-within, .floating) .rr-pane-header .rr-icon-btn { opacity: 0; pointer-events: none; }
+}
 .rr-root[data-density=compact] .rr-pane.floating { border: 1px solid var(--rr-muted); border-radius: 6px; }
 .rr-divider { touch-action: none; }
 .rr-divider::before { content: ""; position: absolute; inset: 0; }

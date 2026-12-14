@@ -45,10 +45,15 @@ function strictMedian(values, label, { allowAllNull = false } = {}) {
   return nums.length % 2 === 1 ? nums[mid] : +((nums[mid - 1] + nums[mid]) / 2).toFixed(3);
 }
 
+// A paired run uses the same harness and dependencies for both builds.
+// Serve the previous renderer and WASM only for its isolated trial.
+const baselineRoot = process.env.REX_BENCH_BASELINE && path.resolve(process.env.REX_BENCH_BASELINE);
+let buildRoot = ROOT;
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
-  const filePath = path.resolve(ROOT, "." + urlPath);
-  if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  const dir = urlPath.startsWith("/web/") || urlPath.startsWith("/target/") ? buildRoot : ROOT;
+  const filePath = path.resolve(dir, "." + urlPath);
+  if (!filePath.startsWith(dir + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     res.writeHead(404);
     res.end("Not found");
     return;
@@ -83,20 +88,37 @@ const ENGINES = [
 
 const TRIALS = 3;
 
+async function runTrial(engineId, root) {
+  buildRoot = root;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const page = await ctx.newPage();
+    await page.goto(`http://127.0.0.1:${port}/benchmarks/bench.html`, { waitUntil: "networkidle" });
+    return await page.evaluate((id) => window.__runSingleEngine(id), engineId);
+  } finally {
+    await ctx.close();
+    buildRoot = ROOT;
+  }
+}
+
 try {
   const results = [];
+  const comparison = [];
   for (const engineId of ENGINES) {
-    const trials = [];
+    const trials = [], prior = [];
+    const compare = baselineRoot && engineId.startsWith("rex-");
     for (let t = 0; t < TRIALS; t++) {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-      const page = await ctx.newPage();
-      try {
-        await page.goto(`http://127.0.0.1:${port}/benchmarks/bench.html`, { waitUntil: "networkidle" });
-        const r = await page.evaluate((id) => window.__runSingleEngine(id), engineId);
-        trials.push(r);
-      } finally {
-        await ctx.close();
-      }
+      if (compare && t % 2 === 0) prior.push(await runTrial(engineId, baselineRoot));
+      trials.push(await runTrial(engineId, ROOT));
+      if (compare && t % 2 !== 0) prior.push(await runTrial(engineId, baselineRoot));
+    }
+    if (compare) {
+      const metrics = ["b1_parse_ms", "b1_render_raf_ms", "b2_submit_p99_ms", "b3_search50k_ms",
+        "b4_4pane_total_ms", "b5_cjk_submit_p50_ms", "b5_cjk_submit_p99_ms"];
+      const median = rows => Object.fromEntries(metrics.map(key =>
+        [key, strictMedian(rows.map(row => row[key]), key)]));
+      if (prior.concat(trials).some(t => t.b3_matches !== 250)) throw new Error("Incomplete search");
+      comparison.push({ engineId, baseline: median(prior), current: median(trials) });
     }
 
     if (trials.length !== TRIALS) {
@@ -239,6 +261,7 @@ try {
     environment: "Headless Chromium (ANGLE SwiftShader software WebGL2)",
     methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 3-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px SwiftShader readPixels reported separately)",
     browser: browser.version(),
+    ...(baselineRoot ? { comparison } : {}),
     bundleSizesKiB,
     workspace: { slots: 4, renderer: "canvas2d", bursts: 100, linesPerBurstPerSlot: 80, trials: TRIALS,
       outputThroughNextFrameMs: +strictMedian(slotTimes, "slots.outputThroughNextFrameMs").toFixed(2) },

@@ -16,6 +16,41 @@ export class WorkspaceSlots {
     this.nextId = 1;
   }
 
+  // Each connection has isolated WASM state, but painting follows one display clock.
+  startRendering() {
+    if (this.frameRequest != null) return;
+    const tick = () => {
+      this.frameRequest = requestAnimationFrame(tick);
+      for (const slot of this.items) slot.renderFrame();
+    };
+    this.frameRequest = requestAnimationFrame(tick);
+  }
+
+  stopRendering() {
+    cancelAnimationFrame(this.frameRequest);
+    this.frameRequest = null;
+  }
+
+  fitViewport(slot, open, top, height) {
+    const multi = this.items.length > 1;
+    const reset = { position: "", top: "", left: "", width: "", height: "", flex: "" };
+    // Position the whole grid once. A keyboard can pan the visual viewport
+    // and an embed may already start below the visible top of the document.
+    if (multi) Object.assign(slot.rootEl.style, reset);
+    if (slot !== this.selected) return;
+    const target = multi ? this.frame : slot.rootEl;
+    if (!open) {
+      Object.assign(target.style, reset);
+      return;
+    }
+    const bounds = this.container.getBoundingClientRect();
+    const y = Math.max(top, bounds.top);
+    Object.assign(target.style, {
+      position: "fixed", top: y + "px", left: bounds.left + "px", width: bounds.width + "px",
+      height: Math.max(0, top + height - y) + "px", flex: "0 0 auto",
+    });
+  }
+
   register(slot) {
     this.items.push(slot);
     this.selected ??= slot;

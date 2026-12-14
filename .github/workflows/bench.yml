@@ -1,0 +1,45 @@
+name: Browser benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/bench.yml"
+      - "benchmarks/bench.*"
+      - "web/src/renderer-*.js"
+      - "web/src/wasm-bridge.js"
+      - "crates/**"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5338d92c3e60db43f3184c4567c8abbe318ce332
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Build both engines
+        run: |
+          npm ci
+          npm ci --prefix benchmarks
+          npx playwright install --with-deps chromium
+          npm run build
+          (cd baseline && cargo build --release --target wasm32-unknown-unknown -p rex-rune-wasm)
+      - name: Compare three alternating trials per renderer
+        run: REX_BENCH_BASELINE=baseline npm run bench

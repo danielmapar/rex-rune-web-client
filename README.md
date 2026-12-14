@@ -4,7 +4,7 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway using the Rex 1.0.1 API (revision 31).
 
-## What's new in web client 0.2.0
+## What's new in web client 0.2.1
 
 See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0) and [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1).
 
@@ -18,7 +18,7 @@ The browser uses the host's authenticated HTTP/WebSocket gateway. Native display
 
 ## Gateway configuration
 
-The gateway controls which targets the user can access. Use the exported `filterTargets` before probing discovered targets and when preparing the host list. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target.
+The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target.
 
 For a Rex-only SSH gateway, an operator can run the optional [OpenSSH helper](scripts/forward-rex.mjs) on a Unix gateway host with Node.js. Configure a trusted SSH alias and host key first. Use an unused path in a private directory owned by the gateway user.
 
@@ -45,7 +45,7 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
 
 ## Browser benchmarks
 
-Run `npm run build` and `npm run bench` after installing the benchmark dependencies. The [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
+Run `npm run build` and `npm run bench` after installing the benchmark dependencies. To compare two builds on one runner, set `REX_BENCH_BASELINE` to the directory of an earlier built checkout. The [comparison workflow](.github/workflows/bench.yml) alternates execution order against 0.1.0. The previous 0.2.0 [recorded results](benchmarks/results.json) use three trials per engine, a fresh browser context for each trial and the median of each metric. Chromium 156 ran headless with ANGLE SwiftShader software WebGL2. The times below are in milliseconds. Lower is faster.
 
 | Engine | Gzip KiB | 10 MiB parse | Parse + frame | TUI p99 | CJK p99 | Search 50k lines | Hits | Four panes, 100 bursts |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ Run `npm run build` and `npm run bench` after installing the benchmark dependenc
 | ghostty-web@0.4 | 188.1 | 301.6 | 324.2 | 0.3 | 0.4 | 21.6 | 3 | 38.7 |
 | restty@0.3 | 839.9 | — | — | — | — | — | — | — |
 
-The production web client totals **141.4 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. The median through the next animation frame was **29.6 ms**.
+That production build totals **141.4 KiB** compressed, including all modules, CSS and WebAssembly. Engine sizes in the table count the dependencies in the benchmark harness. The separate four-slot run sent 100 bursts of 80 lines to each of four Canvas2D terminals in the actual workspace. The median through the next animation frame was **29.6 ms**.
 
 - Parse + frame and the four-pane burst test include a final animation frame. The TUI and CJK columns measure each engine's submit or callback API. Those APIs can defer drawing. A separate synchronous 1-pixel WebGL2 readback took 127.4 ms at the median on SwiftShader.
 - The search has 250 expected hits. The ghostty-web run retained only three. The restty wrapper acknowledged queued input before processing it, so completion times are unavailable.
@@ -73,7 +73,7 @@ npm run test:unit                       # Node WASM + rev-31 schema + transport 
 npm run test:e2e                        # Chromium workspace, mobile, gateway and accessibility tests
 npm run test:e2e -- --webkit            # WebKit workspace and mobile keyboard tests
 npm run test:e2e -- --firefox           # Firefox workspace tests
-(cd benchmarks && npm install) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
+(cd benchmarks && npm ci) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
 ```
 
 ## Mobile keyboards
@@ -109,9 +109,11 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. It trusts the host's version metadata and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it checks the size and SHA-256 digest of the entry point, version module, workspace, transport, stylesheet and WASM against the manifest before offering a reload. This detects a partial deployment of those assets. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
+
+A trusted gateway can opt in to the same UI with `allowChoices: true` in the transport constructor. The default is off. This is an optional web gateway extension. Send a top-level WebSocket message such as `{"type":"choice.request","id":"p1","title":"Project","choices":[{"id":"src","label":"Source"}]}`. The client replies on that socket with `{"type":"choice.result","id":"p1","result":"src"}` or a null result on cancellation or when the slot lacks focus. Use unique request IDs, 1–100 choices with distinct IDs, printable labels up to 256 characters, and IDs of 1–96 ASCII letters, digits or `_.:-`. Ignore unrecognized replies and expire pending requests on disconnect. Never forward terminal output as a gateway request.
 
 Use revalidation for the manifest and unversioned files, or serve versioned asset directories with a stable manifest URL. Each connection has its own idle timeout, so using one slot does not silently extend another host's login.
 

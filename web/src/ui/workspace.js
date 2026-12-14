@@ -244,7 +244,6 @@ export class RexRuneWorkspace {
     // Live panes: blockId -> pane record.
     this.panes = new Map();
     this.failedBlocks = new Map();
-    this.rafId = 0;
     this._chromeRaf = 0;
     this._resizeRaf = 0;
     this.reconnectTimer = 0;
@@ -479,18 +478,7 @@ export class RexRuneWorkspace {
     this.rootEl.classList.toggle("is-kb-landscape", open && height < 360);
     if (this.slots.selected === this) this.onViewportChange?.({ height, offsetTop: top, scale, keyboardOpen: open });
     const style = this.rootEl.style;
-    if (!this.onViewportChange && this.slots.items.length > 1) {
-      Object.assign(style, { position: "", top: "", left: "", width: "", height: "", flex: "" });
-      if (this.slots.selected === this) this.slots.frame.style.maxHeight = open ? height + "px" : "";
-    } else if (!this.onViewportChange) {
-      const bounds = this.container.getBoundingClientRect();
-      const y = Math.max(top, bounds.top);
-      Object.assign(style, {
-        position: open ? "fixed" : "", top: open ? y + "px" : "",
-        left: open ? bounds.left + "px" : "", width: open ? bounds.width + "px" : "",
-        height: open ? Math.max(0, top + height - y) + "px" : "", flex: open ? "0 0 auto" : "",
-      });
-    }
+    if (!this.onViewportChange) this.slots.fitViewport(this, open, top, height);
     // Cap growth even if the embedding host uses flex: 1 1 auto.
     style.maxHeight = open ? Math.max(0, Math.floor(top + height - this.rootEl.getBoundingClientRect().top)) + "px" : "";
     this.keyBar.syncVisibility();
@@ -700,7 +688,7 @@ export class RexRuneWorkspace {
     }
     if (this.slotClosed) return;
 
-    this._startRenderLoop();
+    this.slots.startRendering();
     this._wireTransport();
     await this.loadTargets({ autoConnect: true });
   }
@@ -842,6 +830,11 @@ export class RexRuneWorkspace {
     if (!this.transport) return;
     this.transport.setHandlers({
       shouldReauthProbe: () => this._allowReauthReconnect(),
+      onChoice: (title, choices) => {
+        if (this.connState !== "connected" || this.slots.selected !== this ||
+            document.hidden || !this.windowFocused || !document.hasFocus()) return null;
+        return this.choose("Gateway · " + title, choices);
+      },
       onState: (st, detail, meta = {}) => {
         this.connState = st;
         this.connDetail = detail || "";
@@ -1299,7 +1292,8 @@ export class RexRuneWorkspace {
   }
 
   async loadTargets({ autoConnect = false } = {}) {
-    if (this.slotClosed || !this.transport) return;
+    if (this.slotClosed) return this.slots.selected?.loadTargets({ autoConnect });
+    if (!this.transport) return;
     try {
       const list = await this.transport.listTargets();
       if (this.slotClosed) return;
@@ -1324,7 +1318,8 @@ export class RexRuneWorkspace {
   }
 
   connectTarget(targetId) {
-    if (this.slotClosed || !targetId || !this.transport) return;
+    if (this.slotClosed) return this.slots.selected?.connectTarget(targetId);
+    if (!targetId || !this.transport) return;
     this._markOperatorActivity();
     this._closeSlotModals();
     this._clearReauthInputState();
@@ -1876,27 +1871,21 @@ export class RexRuneWorkspace {
     }
   }
 
-  _startRenderLoop() {
-    const tick = () => {
-      if (this.slotClosed) return;
-      if (this.active && this.wasm) {
-        for (const pane of this.panes.values()) {
-          if (pane.mounted && pane.renderer && pane.dirty && (!pane.syncOutput || pane.syncLatched)) {
-            try {
-              pane.renderer.render(this.wasm, pane.handle, {
-                focused: this.windowFocused && this.slots.selected === this && pane.blockId === this.focusedBlockId,
-              });
-              pane.dirty = false;
-            } catch {
-              // Isolate renderer exception and keep dirty=true so replacement Canvas2D paints on next frame!
-              this._fallbackPaneToCanvas2D(pane);
-            }
-          }
+  renderFrame() {
+    if (!this.active || !this.wasm || this.slotClosed) return;
+    for (const pane of this.panes.values()) {
+      if (pane.mounted && pane.renderer && pane.dirty && (!pane.syncOutput || pane.syncLatched)) {
+        try {
+          pane.renderer.render(this.wasm, pane.handle, {
+            focused: this.windowFocused && this.slots.selected === this && pane.blockId === this.focusedBlockId,
+          });
+          pane.dirty = false;
+        } catch {
+          // Isolate renderer exception and keep dirty=true so replacement Canvas2D paints on next frame!
+          this._fallbackPaneToCanvas2D(pane);
         }
       }
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+    }
   }
 
   _currentTheme() {
@@ -2576,7 +2565,7 @@ export class RexRuneWorkspace {
         }, icon("terminal", 14)),
         el("button", {
           type: "button", class: "rr-icon-btn sm", "aria-label": "Close pane", title: "Close pane",
-          onClick: () => this._requestCloseBlock(this.focusedBlockId, this._tabLabel(this._activeWindow())),
+          onClick: () => this._requestCloseBlock(this.focusedBlockId, this._tabLabel(this._activeWindow(), Math.max(0, wins.findIndex(w => getWindowId(w) === this.activeWindowId)))),
         }, icon("close", 12)),
       ),
       activityChip,
@@ -5565,6 +5554,7 @@ export class RexRuneWorkspace {
 
   dispose() {
     for (const slot of this.slots.items) slot._disposeSlot();
+    this.slots.stopRendering();
     this.slots.items.length = 0;
     this.slots.selected = null;
     this.slots.frame.remove();
@@ -5576,7 +5566,6 @@ export class RexRuneWorkspace {
     this.connGen++;
     this._syncVisualViewport();
     this.input.dispose();
-    cancelAnimationFrame(this.rafId);
     cancelAnimationFrame(this._chromeRaf);
     cancelAnimationFrame(this._resizeRaf);
     cancelAnimationFrame(this._vvRaf);

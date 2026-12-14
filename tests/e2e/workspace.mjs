@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 840 } });
@@ -125,7 +126,7 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
     await runStep("Settings search, local font choice, resize, deployment update and reload", async () => {
       await page.setViewportSize({ width: 640, height: 480 });
       await page.route("**/dist/manifest.json", route => route.fulfill({ json: {
-        package: "rex-rune-web-client", version: "0.10.0", files: { "rex-rune-client.js": { sha256: "a".repeat(64) } },
+        ...JSON.parse(fs.readFileSync(new URL("../../dist/manifest.json", import.meta.url))), version: "0.10.0",
       }}));
       await page.click('[data-rr-ctl="settings-btn"]');
       const search = page.getByRole("searchbox", { name: "Find a setting" });
@@ -207,51 +208,58 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       assert.deepEqual(await page.evaluate(() => window.closes), []);
       await keys("c");
       assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), ["block:builder-01-1", "c"]);
-      const closed = await page.evaluate(() => {
+      const closed = await page.evaluate(async () => {
         const app = window.__rexRuneApp;
         app.transport.connect = () => { throw new Error("Closed slot must not reopen"); };
+        const calls = [];
+        const peer = app.slots.selected;
+        peer.connectTarget = id => calls.push(id);
+        peer.loadTargets = opts => calls.push(opts.autoConnect);
         app.connectTarget("workstation");
+        await app.loadTargets({ autoConnect: true });
+        delete peer.connectTarget;
+        delete peer.loadTargets;
         app.onDeactivate();
         const active = app.slots.selected.active;
         app.onActivate();
-        return [active, app.slots.selected.active, app.getThemeId()];
+        return [active, app.slots.selected.active, app.getThemeId(), calls];
       });
-      assert.deepEqual(closed, [false, true, "midnight"]);
+      assert.deepEqual(closed, [false, true, "midnight", ["workstation", true]]);
       await page.evaluate(() => window.__rexRuneApp.dispose());
       assert.equal(await page.locator(".rr-root").count(), 0);
     });
-    if (browser.browserType().name() !== "firefox") {
-      await runStep("Touch slots keep one key bar and leave the background terminal size alone", async () => {
-        const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-        phone.on("pageerror", err => errors.push(err.message));
-        await phone.addInitScript(() => {
-          Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), {
-            height: 844, width: 390, offsetTop: 0, scale: 1,
-          }) });
-          localStorage.setItem("rex-rune-web.settings.v1", JSON.stringify({ renderer: "canvas2d" }));
-        });
-        await phone.goto("http://127.0.0.1:" + port + "/web/standalone/index.html");
-        await phone.locator('[data-rr-ctl="slot-menu"]').tap();
-        await phone.locator('[data-ctx-action="slot.add"]').last().tap();
-        await phone.locator('[data-block-id="block:builder-01-1"] canvas').tap();
-        const dimensions = await phone.evaluate(async () => {
-          const app = window.__rexRuneApp;
-          const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          await settle();
-          const pane = app.panes.get(app.focusedBlockId);
-          const rows = pane.rows;
-          visualViewport.height = 490;
-          visualViewport.dispatchEvent(new Event("resize"));
-          await settle();
-          return [app.keyboardOpen, app.slots.selected.keyboardOpen, rows === pane.rows];
-        });
-        assert.deepEqual(dimensions, [false, true, true]);
-        assert.equal(await phone.locator(".rr-keybar:visible").count(), 1);
-        await phone.locator(".rr-root").first().locator("canvas").tap();
-        assert.equal(await phone.locator(".rr-root").first().locator(".rr-keybar:visible").count(), 1);
-        await phone.close();
+    await runStep("Touch slots keep one key bar and leave the background terminal size alone", async () => {
+      const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: browser.browserType().name() !== "firefox", hasTouch: true });
+      phone.on("pageerror", err => errors.push(err.message));
+      await phone.addInitScript(() => {
+        Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), {
+          height: 844, width: 390, offsetTop: 0, scale: 1,
+        }) });
+        localStorage.setItem("rex-rune-web.settings.v1", JSON.stringify({ renderer: "canvas2d" }));
       });
-    }
+      await phone.goto("http://127.0.0.1:" + port + "/web/standalone/index.html");
+      await phone.locator('[data-rr-ctl="slot-menu"]').tap();
+      await phone.locator('[data-ctx-action="slot.add"]').last().tap();
+      await phone.locator('[data-block-id="block:builder-01-1"] canvas').tap();
+      const dimensions = await phone.evaluate(async () => {
+        const app = window.__rexRuneApp;
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await settle();
+        const pane = app.panes.get(app.focusedBlockId);
+        const rows = pane.rows;
+        visualViewport.offsetTop = 36;
+        visualViewport.height = 490;
+        visualViewport.dispatchEvent(new Event("resize"));
+        await settle();
+        const rect = app.slots.frame.getBoundingClientRect();
+        return [app.keyboardOpen, app.slots.selected.keyboardOpen, rows === pane.rows, rect.top, rect.bottom];
+      });
+      assert.deepEqual(dimensions, [false, true, true, 36, 526]);
+      assert.equal(await phone.locator(".rr-keybar:visible").count(), 1);
+      await phone.locator(".rr-root").first().locator("canvas").tap();
+      assert.equal(await phone.locator(".rr-root").first().locator(".rr-keybar:visible").count(), 1);
+      await phone.close();
+    });
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

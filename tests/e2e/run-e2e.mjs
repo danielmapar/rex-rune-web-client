@@ -2,6 +2,8 @@
 // Comprehensive Headless Chromium E2E + axe-core Accessibility Suite for rex-rune-web-client.
 // Exercises browser workflows and regression guards end-to-end.
 
+import { discoverTargets } from "../../scripts/gateway-targets.mjs";
+import { exerciseGatewaySlots } from "./gateway-slots.mjs";
 import { exerciseWorkspace } from "./workspace.mjs";
 import { exerciseKeyboard } from "./keyboard.mjs";
 import assert from "node:assert/strict";
@@ -26,11 +28,22 @@ const MIME = {
   ".json": "application/json",
 };
 
-const server = http.createServer((req, res) => {
+const connections = [];
+const probes = [];
+const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
   if (urlPath === "/__e2e__/axe.min.js") {
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
     res.end(axeSource);
+    return;
+  }
+  if (urlPath === "/slots/targets") {
+    const targets = await discoverTargets([
+      { id: "drv-1", label: "Driver" }, { id: "relay", Tags: ["tag:mullvad-exit-node"] },
+      { id: "drv-2", label: "Builder" },
+    ], async target => { probes.push(target.id); return true; });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ targets }));
     return;
   }
   if (urlPath === "/custom/targets") {
@@ -66,6 +79,10 @@ function wsSendText(socket, obj) {
 server.on("upgrade", (req, socket) => {
   gwOpenedUrls.push(req.url || "");
   gwSockets.add(socket);
+  const connection = { socket, url: req.url, closed: false, messages: [] };
+  if (req.url.startsWith("/slots/ws?")) connections.push(connection);
+  socket.on("error", () => socket.destroy());
+  socket.on("close", () => { connection.closed = true; });
   socket.on("close", () => gwSockets.delete(socket));
   const key = req.headers["sec-websocket-key"] || "";
   const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
@@ -102,6 +119,7 @@ server.on("upgrade", (req, socket) => {
       if (opcode !== 1) continue;
       let msg;
       try { msg = JSON.parse(raw.toString("utf8")); } catch { continue; }
+      connection.messages.push(msg);
       if (msg.type === "rpc") {
         if (msg.method === "server.version") {
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { rex_version: "1.0.1", api_revision: 31 } });
@@ -322,7 +340,15 @@ async function runChromiumSuites() {
 
     // Click Split Down directly on the UNFOCUSED first pane's header (tests F-2-1!)
     const firstPane = page.locator(".rr-pane").first();
-    await firstPane.locator('button[aria-label="Split down"]').click();
+    const splitDown = firstPane.locator('button[aria-label="Split down"]');
+    await page.mouse.move(0, 0);
+    assert.deepEqual(await splitDown.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.opacity, style.pointerEvents];
+    }), ["0", "none"]);
+    await firstPane.locator(".rr-pane-header").hover();
+    assert.equal(await splitDown.evaluate(button => getComputedStyle(button).opacity), "1");
+    await splitDown.click();
     await page.waitForFunction(() => document.querySelectorAll(".rr-pane").length === 3);
 
     // Double-click pane title to rename (tests F-2-1!)
@@ -1673,6 +1699,8 @@ async function runChromiumSuites() {
 try {
   if (!process.argv.includes("--keyboard")) {
     if (!webkit && !workspaceOnly) await runChromiumSuites();
+    await runStep("Gateway slots isolate sockets, choices and close actions, and skip relay probes", () =>
+      exerciseGatewaySlots(browser, port, { connections, probes, send: wsSendText }));
     await exerciseWorkspace(browser, port, runStep, assertZeroAxeViolations);
   }
   if (!workspaceOnly) await runStep("13. Mobile terminal keyboard, viewport events, gestures, IME & settings", async () => {
