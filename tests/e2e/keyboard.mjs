@@ -212,12 +212,25 @@ export async function exerciseKeyboard(page, kb, focused) {
   await page.waitForFunction(() => window.keys.length >= 2, null, { timeout: 2400 });
   await page.keyboard.up("a");
   assert.ok((await drain()).every(k => k === "a"));
+  // The runner can take longer than the repeat delay to deliver a tap.
+  // Split the log at first contact so repeats before Ctrl are observable
+  // and any further repeat after contact fails the test.
+  await kb("ctrl").evaluate(button => {
+    const mark = () => { window.beforeCtrl ??= window.keys.length; };
+    for (const event of ["pointerdown", "touchstart"]) {
+      button.addEventListener(event, mark, { once: true, capture: true });
+    }
+  });
   await page.keyboard.down("c");
+  await page.waitForFunction(() => window.keys.length >= 2, null, { timeout: 2400 });
   await kb("ctrl").tap();
   await page.waitForTimeout(200);
   await page.keyboard.up("c");
   await page.keyboard.press("a");
-  assert.deepEqual(await drain(), ["c", "\x01"], "Held keys cannot pick up a new sticky modifier");
+  const beforeCtrl = await page.evaluate(() => window.beforeCtrl);
+  const events = await drain();
+  assert.ok(beforeCtrl >= 2 && events.slice(0, beforeCtrl).every(key => key === "c"));
+  assert.deepEqual(events.slice(beforeCtrl), ["\x01"], "Held keys cannot pick up a new sticky modifier");
   await settings({ keyRepeat: "off" });
   await page.keyboard.down("b");
   await page.keyboard.down("b");
