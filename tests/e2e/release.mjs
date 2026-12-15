@@ -66,20 +66,25 @@ export async function releaseWorkflows(browser, port, step, axe) {
       const blink = await page.evaluate(async () => {
         const slot = window.__rexRuneApp;
         const pane = slot.panes.get(slot.focusedBlockId);
+        // A resize or font change may still require one paint. Flush that
+        // work before measuring the next 100 cursor-only transitions.
+        slot.renderFrame();
+        const phase = slot.cursorClock.start + 100;
+        slot.renderFrame(phase);
         const draw = pane.renderer.render.bind(pane.renderer);
         let repaints = 0;
         pane.renderer.render = (...args) => { repaints++; return draw(...args); };
         const start = performance.now();
         const observer = new MutationObserver(() => {});
         observer.observe(pane.cursorEl, { attributes: true, attributeFilter: ["hidden"] });
-        for (let i = 1; i <= 100; i++) slot.renderFrame(start + i * 200);
+        for (let i = 1; i <= 100; i++) slot.renderFrame(phase + i * 200);
         const flips = observer.takeRecords().length;
         observer.disconnect();
         pane.renderer.render = draw;
         return { repaints, flips, ms: performance.now() - start };
       });
       console.log("100 cursor half-cycles", blink);
-      assert.ok(blink.flips >= 99);
+      assert.equal(blink.flips, 100);
       assert.equal(blink.repaints, 0);
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".rr-cursor-preview")).visibility === "visible");
