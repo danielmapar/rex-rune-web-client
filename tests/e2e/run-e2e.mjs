@@ -1194,6 +1194,18 @@ async function runDesktopSuites() {
     await panPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
     await panPage.waitForSelector(".rr-pane-canvas");
 
+    assert.deepEqual(await panPage.evaluate(() => {
+      const app = window.__rexRuneApp;
+      const pane = app.panes.get(app.focusedBlockId);
+      app.fitAllVisiblePanes();
+      app.renderFrame();
+      app.fitAllVisiblePanes();
+      const idle = pane.dirty;
+      pane.renderer.invalidate();
+      app.fitAllVisiblePanes();
+      return [idle, pane.dirty];
+    }), [false, true], "Unchanged fit skips a redraw but explicit invalidation still paints");
+
     // 1) Vertical-only overflow (50x46) across a wide->narrow browser shrink MUST NOT spawn a phantom horizontal scrollbar.
     await panPage.evaluate(() => {
       const app = window.__rexRuneApp;

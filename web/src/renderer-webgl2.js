@@ -597,16 +597,17 @@ export class WebGL2TerminalRenderer {
 
   /** Refreshes DPR metrics FIRST, then computes core-bounded cols/rows and resizes backing store. */
   fitToContainer(cssWidth, cssHeight) {
-    this.syncDpr();
-    this.panX = 0;
-    this.panY = 0;
+    const dprChanged = this.syncDpr();
+    this.setPanOffset(0, 0);
     const pad = this.paddingPx;
     const availW = Math.max(32, cssWidth - pad * 2);
     const availH = Math.max(24, cssHeight - pad * 2);
     const cols = Math.max(4, Math.min(1000, Math.floor(availW / this.cellCssW)));
     const rows = Math.max(2, Math.min(500, Math.floor(availH / this.cellCssH)));
-    this.resizeCanvas(cssWidth, cssHeight, cols, rows);
-    return { cols, rows };
+    const repaint = dprChanged || this._needsRepaint || this.cols !== cols || this.rows !== rows ||
+      this.canvas.width !== Math.round(cssWidth * this.dpr) || this.canvas.height !== Math.round(cssHeight * this.dpr);
+    if (repaint) this.resizeCanvas(cssWidth, cssHeight, cols, rows);
+    return { cols, rows, repaint };
   }
 
   resizeCanvas(cssWidth, cssHeight, cols, rows) {

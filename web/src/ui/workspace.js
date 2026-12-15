@@ -525,7 +525,7 @@ export class RexRuneWorkspace {
       if (Array.from(text).length === 1) this._sendVirtualKey({ key: text });
       return;
     }
-    if (!this.keyBar.hasModifiers()) {
+    if (!this.keyBar.hasModifiers() && !this.config.inSequence()) {
       this._sendPtyInput(ctx.pane.blockId, text);
       return;
     }
@@ -1422,6 +1422,7 @@ export class RexRuneWorkspace {
     // Invalidate & tombstone EVERY tracked session (cached views, epochs, AND all concurrent in-flight view RPCs) missing from `validIds`!
     const tracked = new Set([
       ...this.views.keys(),
+      ...this.pinned.values(),
       ...this.sessionRevisions.keys(),
       ...this.sessionEpochs.keys(),
       ...this.inflightViewSessions.keys(),
@@ -2070,7 +2071,9 @@ export class RexRuneWorkspace {
       if (!valid.has(bid)) this.syncedStatusBlocks.delete(bid);
     }
     for (const [wid, sid] of this.pinned) {
-      if (!getSessionWindows(this.views.get(sid)).some(win => getWindowId(win) === wid)) this.pinned.delete(wid);
+      // Reconnect clears views. A failed or pending attach says nothing about its tabs.
+      const view = this.views.get(sid);
+      if (this.destroyedSessions.has(sid) || (view && !getSessionWindows(view).some(win => getWindowId(win) === wid))) this.pinned.delete(wid);
     }
     this.activity.pruneBlocks(valid);
   }
@@ -3773,7 +3776,7 @@ export class RexRuneWorkspace {
             if (pane._pendingResizeSig === resizeSig) pane._pendingResizeSig = "";
           });
       }
-      pane.dirty = true;
+      if (changed || fit.repaint) pane.dirty = true;
     }
   }
 

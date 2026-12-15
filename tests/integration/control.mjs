@@ -12,7 +12,7 @@ import { getSessionWindows, getWindowId, rexRpc } from "../../dist/rex-schema.js
 const { ws: WebSocket } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
 const endpoint = `ws+unix://${homedir()}/.local/state/rex/run/server.sock:/api/control`;
 
-async function exercise(max) {
+async function exercise(max, hold = 0) {
   const ws = new WebSocket(endpoint, "rex.control.v1");
   await once(ws, "open");
   const send = msg => ws.send(JSON.stringify(msg));
@@ -45,8 +45,34 @@ async function exercise(max) {
       else call.resolve(payload);
     });
 
-    const { session_id: session } = await rpc(rexRpc.createSession("wire-" + revision));
+    const { session_id: session } = await rpc(rexRpc.createSession("wire-" + revision + "-" + hold));
     const { view } = await rpc({ method: "session.attach", payload: { session_id: session } });
+    if (hold) {
+      assert.equal(revision, max);
+      const undo = () => rpc(rexRpc.undoClose()).catch(e => ({ error: e.message }));
+      const empty = await undo();
+      assert.match(empty.error, /^not_found:/);
+      const { window_id: tab } = await rpc(rexRpc.newWindow(session, "hold"));
+      const policy = closePolicy(revision, 120, true);
+      assert.deepEqual(policy, { undoable_for_secs: 600 });
+      await rpc(rexRpc.closeWindow(session, tab, policy));
+      const start = performance.now();
+      console.log("Waiting for Undo Close", revision, hold);
+      await new Promise(resolve => setTimeout(resolve, hold * 1000));
+      const result = await undo();
+      const elapsed = (performance.now() - start) / 1000;
+      const check = await rpc(rexRpc.viewSession(session));
+      const present = getSessionWindows(check).some(win => getWindowId(win) === tab);
+      if (hold < 600) {
+        assert.ok(elapsed < 600 && present);
+        assert.equal(result.window_id, tab);
+      } else {
+        assert.ok(elapsed >= 600 && !present);
+        assert.deepEqual(result, empty);
+      }
+      console.log("PASS API", revision, "Undo Close", present ? "restored" : "expired", "after", elapsed, "s");
+      return revision;
+    }
     const win = getSessionWindows(view)[0];
     const ctx = { session, win: getWindowId(win), pane: { blockId: win.focused_block_id } };
     const { window_id: tab } = await rpc(rexRpc.newWindow(session, "undo"));
@@ -89,7 +115,7 @@ async function exercise(max) {
       if (desc.method === "client.key") handled = reply.handled;
       return reply;
     };
-    for (const [key, code] of [["h", "KeyH"], ["7", "Digit7"], ["ArrowUp", "ArrowUp"], ["/", "Slash"]]) {
+    for (const [key, code] of [["h", "KeyH"], ["7", "Digit7"], ["ArrowUp", "ArrowUp"], ["/", "Slash"], ["/", undefined]]) {
       handled = false;
       await local.config.run(local.config, "client.key.forward", {}, { key, code, ctrlKey: true });
       assert.equal(handled, true, code);
@@ -110,4 +136,7 @@ async function exercise(max) {
   }
 }
 
-if (await exercise(41) >= 33) await exercise(33);
+if (process.env.REX_TEST_HOLDS === "1") {
+  // Each history belongs to a separate connection to the same disposable server.
+  await Promise.all([33, 41].flatMap(api => [585, 605].map(seconds => exercise(api, seconds))));
+} else if (await exercise(41) >= 33) await exercise(33);

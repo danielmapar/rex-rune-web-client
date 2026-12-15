@@ -100,6 +100,29 @@ try {
       frames: times.length, submitP50Ms: times[49], submitP99Ms: times[98] };
   });
   assert.equal(timing.frames, 100);
+  // Inject only the trusted keymap. Drive touch and text through Chrome.
+  await page.evaluate(async () => {
+    const { parseConfig } = await import("/web/src/ui/config.js");
+    const s = window.__rexRuneApp.slots.selected;
+    s._updateSettings({ autocorrect: true });
+    s.options.configTargets = [s.selectedTargetId];
+    s.config.value = parseConfig({
+      bindings: [
+        { keys: ["ctrl+b", "x"], action: "client.mode.enter", args: { name: "jobs" } },
+        { mode: "jobs", keys: ["r"], action: "client.mode.exit" },
+      ],
+      modes: [{ name: "jobs", exclusive: true }],
+    });
+    window.typed = [];
+    s.transport.sendInput = (_, text) => { window.typed.push(text); return true; };
+  });
+  await tap(page.locator('[data-rr-kb="ctrl"]:visible'));
+  for (const text of ["b", "x", "z"]) await client.send("Input.insertText", { text });
+  assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.at(-1)?.name), "jobs");
+  for (const text of ["r", "q"]) await client.send("Input.insertText", { text });
+  assert.deepEqual(await page.evaluate(() => window.typed), ["q"]);
+  await page.evaluate(() => window.__rexRuneApp._updateSettings({ autocorrect: false }));
+  console.log("PASS Android touch key sequence, exclusive mode and predictions");
   // Start a single fresh workspace for appearance and transfer checks.
   await page.reload();
   await page.locator(".rr-pane-canvas").first().waitFor();

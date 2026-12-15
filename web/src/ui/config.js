@@ -19,24 +19,36 @@ function canonical(chord) {
   return [...modifiers.filter(m => parts.includes(m)), key].join("+");
 }
 
+const symbols = {
+  Slash: "/", Equal: "=", Minus: "-", Backslash: "\\", BracketLeft: "[", BracketRight: "]",
+  Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Backquote: "`",
+};
+const positions = new Map(Object.entries(symbols).map(([code, key]) => [key, code]));
+
+// Mobile input events have no physical code. Use the matching Rex key
+// name when the symbol is unambiguous, keeping real layout codes intact.
+function keyCode({ code, key }) {
+  if (code && code !== "Unidentified") return code;
+  if (/^[a-z]$/i.test(key)) return "Key" + key.toUpperCase();
+  if (/^[0-9]$/.test(key)) return "Digit" + key;
+  return positions.get(key) || (key === " " ? "Space" : key);
+}
+
 // Match the produced symbol on any layout. Only explicit shifted bindings
 // also use the physical position (e.g. Shift+Digit7 types / in German).
 function chords(ev) {
   const key = ev.key === " " ? "space" : ev.key?.toLowerCase();
   if (!key || ["control", "shift", "alt", "meta", "dead", "capslock", "numlock"].includes(key) || ev.getModifierState?.("AltGraph")) return [];
   const encode = (k, shift) => [ev.ctrlKey && "ctrl", ev.altKey && "alt", shift && "shift", ev.metaKey && "super", k].filter(Boolean).join("+");
-  const physicalKey = ev.code ? [encode("[" + ev.code.toLowerCase() + "]", ev.shiftKey)] : [];
+  const code = keyCode(ev);
+  const physicalKey = code ? [encode("[" + code.toLowerCase() + "]", ev.shiftKey)] : [];
   // Keep text entry logical, with a physical shortcut fallback for
   // modified non-Latin letters when the keyboard reports a Key position.
   if ((ev.ctrlKey || ev.metaKey || ev.altKey) && /^Key[A-Z]$/.test(ev.code) && /^\p{L}$/u.test(key) && !/[a-z]/.test(key)) {
     return [encode(key, ev.shiftKey), encode(ev.code[3].toLowerCase(), ev.shiftKey), ...physicalKey];
   }
   if (!ev.shiftKey || key.length !== 1 || /\p{L}/u.test(key)) return [encode(key, ev.shiftKey), ...physicalKey];
-  const code = ev.code || "";
-  const physical = /^Digit\d$/.test(code) ? code.at(-1) : {
-    Slash: "/", Equal: "=", Minus: "-", Backslash: "\\", BracketLeft: "[", BracketRight: "]",
-    Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Backquote: "`",
-  }[code];
+  const physical = /^Digit\d$/.test(code) ? code.at(-1) : symbols[code];
   return [encode(key, false), encode(physical || key, true), ...physicalKey];
 }
 const sequence = keys => list(keys).slice(0, 8).map(canonical).join(" ");
@@ -115,6 +127,10 @@ export class ConfigController {
     this.loading = this.reread = this.reload = false;
     this.value = null;
     this.clearMode();
+  }
+
+  inSequence() {
+    return Boolean(this.prefix || this.stack.length);
   }
 
   clearMode() {
@@ -261,7 +277,11 @@ export class ConfigController {
   async run(c, action, args, key, prefix) {
     const host = this.slot;
     const ctx = host._inputContext();
-    if (!ctx || ctx.copy || !host.windowFocused || !this.sources().includes(c) || this.pending || c.relay) return;
+    if (this.pending) return this.discard(this.pending);
+    if (!ctx || ctx.copy || !host.windowFocused || !this.sources().includes(c) || c.relay) {
+      host._toast(c.relay ? "Rex action busy. Try again." : "Rex action needs an active terminal outside Copy Mode.", "warn");
+      return;
+    }
     const version = c.version;
     const current = () => host._validInput(ctx) && host.windowFocused && this.sources().includes(c) && c.version === version;
     const payload = { session_id: ctx.session, block_id: ctx.pane.blockId };
@@ -270,8 +290,7 @@ export class ConfigController {
     let relay;
     try {
       if (key) {
-        const physical = key.code || (/^[a-z]$/i.test(key.key) ? "Key" + key.key.toUpperCase() : /^[0-9]$/.test(key.key) ? "Digit" + key.key : key.key);
-        const code = (physical || "Unidentified").replace(/([a-z])([A-Z0-9])/g, "$1_$2").toLowerCase();
+        const code = (keyCode(key) || "Unidentified").replace(/([a-z])([A-Z0-9])/g, "$1_$2").toLowerCase();
         const mods = [key.shiftKey && "shift", key.ctrlKey && "ctrl", key.altKey && "alt", key.metaKey && "super"];
         if (prefix?.length) payload.prefix = prefix;
         payload.key = { key: code, mods: mods.filter(Boolean).join("+"), text: "", action: "press" };
@@ -316,13 +335,16 @@ export class ConfigController {
     if (p.failed) return true;
     p.bytes += data.length;
     if (p.current() && p.queue.length < 256 && p.bytes <= 16384) p.queue.push([data, follow]);
-    else {
-      // Losing even one key could turn a later Enter into a different command.
-      p.queue = [];
-      p.failed = true;
-      this.slot._toast("Input discarded during Rex action.", "warn");
-    }
+    else this.discard(p);
     return true;
+  }
+
+  discard(p) {
+    // Losing even one key could turn a later Enter into a different command.
+    if (p.failed) return;
+    p.queue = [];
+    p.failed = true;
+    this.slot._toast("Input discarded during Rex action.", "warn");
   }
 
   async requested({ call_id, server, method, args }) {

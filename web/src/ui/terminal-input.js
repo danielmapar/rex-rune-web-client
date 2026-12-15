@@ -128,7 +128,7 @@ export class TerminalInput {
     }
     // Keep only the current word when predictions are requested. A replacement
     // edits that word, never text preceding it or a different terminal's line.
-    if (app.settings.autocorrect && !origin.copy && !app.keyBar.hasModifiers() && value) {
+    if (app.settings.autocorrect && !origin.copy && !app.keyBar.hasModifiers() && !app.config.inSequence() && value) {
       this.applyWord(value, origin);
     } else {
       this.clearWord();

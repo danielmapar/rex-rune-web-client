@@ -284,7 +284,7 @@ test("initial read can be retried and failed reload preserves bindings until dis
 
 test("a source view update before transfer response cannot prune the moving pin", async () => {
   const slot = {
-    serverInfo: { apiRevision: 41 }, connGen: 1, pinned: new Map([["w","source"]]),
+    serverInfo: { apiRevision: 41 }, connGen: 1, destroyedSessions: new Set(), pinned: new Map([["w","source"]]),
     views: new Map([["source", { windows: [{ window_id: "w" }] }]]),
     _rpc: async () => { slot.views.delete("source"); slot.pinned.delete("w"); },
     _refreshSessionView: async () => {}, _ensureActiveSelection() {}, _renderAll() {}, _syncSubscriptions() {},
@@ -308,4 +308,72 @@ test("failed action with buffered input stops typing for operator review", async
   call.reject(Error("interrupted"));
   await running;
   assert.match(modal.message, /Input discarded/);
+});
+
+test("an overlapping bound key discards the rest of the command even when the RPC succeeds", async () => {
+  const ctx = { session: "s", pane: { blockId: "b" } };
+  const call = Promise.withResolvers(), shown = Promise.withResolvers();
+  const requests = [], warnings = [];
+  const config = new ConfigController({
+    options: { localTargetId: "pc" }, selectedTargetId: "pc", connState: "connected", windowFocused: true,
+    _inputContext: () => ctx, _validInput: () => true, _toast: text => warnings.push(text),
+    _rpc: desc => { requests.push(desc); return call.promise; },
+    _sendPtyInput: () => assert.fail("incomplete command sent"),
+    modals: { openConfirm: shown.resolve },
+  });
+  config.value = parseConfig({ bindings: [{ keys: ["ctrl+h"], action: "client.key.forward" }] });
+  const key = { key: "h", ctrlKey: true };
+  assert.ok(config.key(key));
+  assert.ok(config.buffer("b", "partial", true));
+  assert.ok(config.key(key));
+  assert.ok(config.pending.failed);
+  assert.ok(config.buffer("b", "x\r", true));
+  assert.deepEqual(config.pending.queue, []);
+  assert.deepEqual(requests.map(r => r.method), ["client.key"]);
+  call.resolve({ handled: true });
+  assert.match((await shown.promise).message, /Input discarded/);
+  ctx.copy = true;
+  await config.run(config, "check");
+  ctx.copy = false;
+  config.relay = {};
+  await config.run(config, "check");
+  assert.match(warnings.at(-2), /Copy Mode/);
+  assert.match(warnings.at(-1), /busy/);
+  assert.equal(requests.length, 1);
+});
+
+test("pins survive during reconnect until a view or membership confirms removal", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  const slot = {
+    views: new Map(), panes: new Map(), pinned: new Map([["w", "s"], ["gone", "removed"]]),
+    pendingProgramStatusSync: new Map(), syncedStatusBlocks: new Set(), activity: { pruneBlocks() {} },
+    destroyedSessions: new Set(), sessionRevisions: new Map(), sessionEpochs: new Map(),
+    inflightViewSessions: new Map(), sessionDestroyedAt: new Map(), attachedSessions: new Set(),
+  };
+  const prune = () => RexRuneWorkspace.prototype._pruneOrphanPanes.call(slot);
+  prune();
+  assert.equal(slot.pinned.size, 2);
+  RexRuneWorkspace.prototype._reconcileSessionMembership.call(slot, [{ session_id: "s" }], 3);
+  prune();
+  assert.deepEqual([...slot.pinned], [["w", "s"]]);
+  slot.views.set("s", { windows: [{ window_id: "w" }] });
+  prune();
+  assert.ok(slot.pinned.has("w"));
+  slot.views.set("s", { windows: [] });
+  prune();
+  assert.equal(slot.pinned.size, 0);
+});
+
+test("destination refresh failure does not misreport a successful transfer", async () => {
+  const warnings = [];
+  const slot = {
+    serverInfo: { apiRevision: 41 }, connGen: 1, destroyedSessions: new Set(), pinned: new Map([["w", "from"]]),
+    views: new Map([["from", { windows: [{ window_id: "w" }] }]]), _rpc: async () => {},
+    _refreshSessionView: async sid => { if (sid === "to") throw Error("offline"); },
+    _ensureActiveSelection() {}, _renderAll() {}, _syncSubscriptions() {}, _toast: msg => warnings.push(msg),
+  };
+  await transferTab(slot, "from", "w", "to");
+  assert.deepEqual([slot.pinned.get("w"), slot.activeSessionId, slot.activeWindowId], ["to", "to", "w"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Tab moved/);
 });

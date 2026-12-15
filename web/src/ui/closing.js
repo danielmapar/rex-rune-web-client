@@ -104,21 +104,25 @@ export async function transferTab(slot, session, windowId, target, follow = true
   const current = () => !slot.slotClosed && gen === slot.connGen;
   try {
     await slot._rpc(rexRpc.transferWindow(session, windowId, target, null, follow));
-    if (!current()) return;
-    await Promise.all([refreshSource(slot, session, gen), slot._refreshSessionView(target, gen)]);
-    if (!current()) return;
-    if (pinned || slot.pinned.has(windowId)) slot.pinned.set(windowId, target);
-    if (follow) {
-      slot.activeSessionId = target;
-      slot.activeWindowId = windowId;
-    } else if (slot.activeSessionId === session && slot.activeWindowId === windowId) {
-      const wins = getSessionWindows(slot.views.get(session));
-      slot.activeWindowId = getWindowId(wins[index] || wins.at(-1)) || null;
-    }
-    slot._ensureActiveSelection();
-    slot._renderAll();
-    slot._syncSubscriptions();
   } catch (err) {
     if (current()) slot._toast("Transfer tab failed. " + err.message, "warn");
+    return;
   }
+  if (!current()) return;
+  // The server already moved the window. Refresh both views independently
+  // and preserve the pin even if a session event raced the RPC response.
+  const results = await Promise.allSettled([refreshSource(slot, session, gen), slot._refreshSessionView(target, gen)]);
+  if (!current()) return;
+  if (!slot.destroyedSessions.has(target) && (pinned || slot.pinned.has(windowId))) slot.pinned.set(windowId, target);
+  if (follow) {
+    slot.activeSessionId = target;
+    slot.activeWindowId = windowId;
+  } else if (slot.activeSessionId === session && slot.activeWindowId === windowId) {
+    const wins = getSessionWindows(slot.views.get(session));
+    slot.activeWindowId = getWindowId(wins[index] || wins.at(-1)) || null;
+  }
+  slot._ensureActiveSelection();
+  slot._renderAll();
+  slot._syncSubscriptions();
+  if (results.some(r => r.status === "rejected")) slot._toast("Tab moved. Reconnect to refresh the tab list.", "warn");
 }

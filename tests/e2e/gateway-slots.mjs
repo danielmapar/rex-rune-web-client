@@ -84,6 +84,18 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     assert.equal(versions(), count + 1);
     send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
     await page.waitForFunction(() => window.typed.join("") === "a");
+    // A second bound key during a slow action must never release a partial command.
+    const previousAction = driver.actionId;
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await waitFor(() => driver.actionId !== previousAction, "Second delayed action");
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await page.keyboard.press("x");
+    await page.keyboard.press("Enter");
+    send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
+    await page.getByRole("button", { name: "Review terminal" }).click();
+    assert.deepEqual(await page.evaluate(() => window.typed), ["a"]);
     const reads = () => driver.messages.filter(m => m.method === "client.keymap").length;
     const beforeReload = reads();
     send(driver.socket, { type: "rex.event", payload: { type: "keymap_changed", payload: { generation: 2 } } });

@@ -38,8 +38,27 @@ export async function exerciseKeyboard(page, kb, focused) {
     const s = window.__rexRuneApp;
     const { parseConfig } = await import("/web/src/ui/config.js");
     s.options.configTargets = [s.selectedTargetId];
-    s.config.value = parseConfig({ bindings: [{ keys: ["ctrl+g"], action: "client.settings" }] });
+    s.config.value = parseConfig({
+      bindings: [
+        { keys: ["ctrl+g"], action: "client.settings" },
+        { keys: ["ctrl+b", "x"], action: "client.mode.enter", args: { name: "jobs" } },
+        { mode: "jobs", keys: ["r"], action: "client.mode.exit" },
+      ],
+      modes: [{ name: "jobs", exclusive: true }],
+    });
   });
+  for (const autocorrect of [true, false]) {
+    await settings({ autocorrect });
+    await kb("ctrl").tap();
+    await page.keyboard.insertText("b");
+    await page.keyboard.insertText("x");
+    assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.at(-1)?.name), "jobs");
+    await page.keyboard.insertText("z");
+    await page.keyboard.insertText("r");
+    assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.length), 0);
+    await page.keyboard.insertText("q");
+    assert.deepEqual(await drain(), ["q"], "Only the character typed after mode exit reaches the PTY");
+  }
   await kb("ctrl").tap();
   await page.keyboard.insertText("g");
   await page.getByRole("tab", { name: "Terminal", exact: true }).waitFor();
