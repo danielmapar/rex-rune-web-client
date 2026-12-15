@@ -113,7 +113,7 @@ test("a stale relay replies with cancellation, never releases queued input and w
   const host = new ConfigController({
     slots, selectedTargetId: "host", connState: "connected", windowFocused: true, settings: {},
     options: { localTargetId: "pc", relayMethods: ["session.list", "session.new_split"] },
-    _inputContext: () => ctx, _validInput: () => current, hostLabel: () => "test",
+    _inputContext: () => ctx, _validInput: () => current, _sameDestination: () => current, hostLabel: () => "test",
     _toast: warning => warnings.push(warning), _sendPtyInput: () => assert.fail("stale input sent"),
     _rpc: d => { assert.equal(d.method, "session.list"); return hostCall.promise; },
   });
@@ -448,4 +448,40 @@ test("a failed refresh after Close Other Tabs is reported and a new connection g
   slot.history.close = async () => { slot.connGen++; closed++; };
   await confirm();
   assert.equal(closed, 3);
+});
+
+test("a close without an intervening view event selects the server's neighbouring tab", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  let confirm;
+  const slot = {
+    connGen: 1, activeSessionId: "s", activeWindowId: "c", sessions: [{ session_id: "s" }],
+    views: new Map([["s", { active_window_id: "c", windows: ["a", "b", "c"].map(window_id => ({ window_id })) }]]),
+    history: { request: (_sid, _blocks, opts) => { confirm = opts.onConfirm; }, close: async () => 0 },
+    _refreshSessionView: async () => {
+      slot.views.get("s").windows.pop();
+      slot.views.get("s").active_window_id = "b";
+    },
+    _ensureActiveSelection: RexRuneWorkspace.prototype._ensureActiveSelection,
+    _pruneOrphanPanes() {}, _renderAll() {}, _syncSubscriptions() {}, _toast() {},
+  };
+  RexRuneWorkspace.prototype._requestCloseWindow.call(slot, "s", "c", "Shell");
+  await confirm();
+  assert.equal(slot.activeWindowId, "b");
+});
+
+test("a blocked mode sequence cannot fall through to the root binding", () => {
+  const config = new ConfigController({
+    options: { localTargetId: "pc" }, selectedTargetId: "pc", connState: "connected", windowFocused: true,
+    _dispatchAction: () => assert.fail("blocked key escaped to root"),
+  });
+  config.value = parseConfig({
+    modes: [{ name: "nav", blocked: [["ctrl+h"]] }],
+    bindings: [
+      { keys: ["ctrl+j"], action: "client.mode.enter", args: { name: "nav" } },
+      { keys: ["ctrl+h"], action: "client.settings" },
+    ],
+  });
+  assert.ok(config.key({ key: "j", ctrlKey: true }));
+  assert.ok(config.key({ key: "h", ctrlKey: true }));
+  assert.equal(config.key({ key: "x" }), undefined);
 });

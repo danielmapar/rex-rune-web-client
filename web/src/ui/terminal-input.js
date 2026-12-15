@@ -180,7 +180,10 @@ export class TerminalInput {
       this.held = code;
       this.heldOrigin = origin;
     }
-    const predict = s.autocorrect && printable && !sticky && !ev.ctrlKey && !ev.altKey && !ev.metaKey &&
+    // A printable leader already went through the global key router. If a
+    // sequence failed, emit its final key literally instead of looking it up
+    // again when the browser produces the matching autocorrect input.
+    const predict = s.autocorrect && printable && !sticky && !app.config.routesText(ev.key) && !ev.ctrlKey && !ev.altKey && !ev.metaKey &&
       !this.composition?.origin && !origin.copy && ev.target === this.sink;
     // Allow the OS to edit the first character normally even with custom repeat.
     if (!predict) {

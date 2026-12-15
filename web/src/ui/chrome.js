@@ -295,9 +295,9 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
       class: "rr-icon-btn",
       "data-rr-ctl": "settings-btn",
       "aria-label": "Settings",
-      title: "Settings (Ctrl+,)",
+      title: slot.slots.upgrade ? "Update available · " + slot.slots.upgrade : "Settings (Ctrl+,)",
       onClick: () => slot._openSettings(),
-    }, icon("settings", 14)),
+    }, icon("settings", 14), slot.slots.upgrade ? el("span", { class: "rr-dot warn" }) : null),
     el("button", {
       type: "button", class: "rr-icon-btn", "data-rr-ctl": "slot-menu",
       "aria-label": "Workspace actions", title: "Workspace actions",

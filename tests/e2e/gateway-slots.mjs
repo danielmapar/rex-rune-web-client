@@ -84,6 +84,30 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     assert.equal(versions(), count + 1);
     send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
     await page.waitForFunction(() => window.typed.join("") === "a");
+    const firstAction = driver.actionId;
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await waitFor(() => driver.actionId !== firstAction, "Action spanning a browser blur");
+    const secondServer = driver.messages.filter(m => m.method === "client.action").at(-1).payload.servers[0].id;
+    await page.keyboard.type("queued");
+    await page.evaluate(async () => {
+      const s = window.__rexRuneApp.slots.selected;
+      const { MODE_MOUSE_SGR } = await import("/dist/wasm-bridge.js");
+      for (let n = 0; n < 500; n++) s._sendMouseSgr(s.focusedBlockId, 35, n + 1, 1, true, MODE_MOUSE_SGR);
+    });
+    assert.equal(await page.evaluate(() => window.__rexRuneApp.slots.selected.config.pending.queue.length), 6);
+    send(driver.socket, call("4", "server.version", secondServer));
+    await waitFor(() => answers().length === 5, "First call before blur");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    send(driver.socket, call("5", "server.version", secondServer));
+    await waitFor(() => answers().length === 6, "Second call after blur");
+    assert.deepEqual(answers().slice(-2).map(a => a.payload.result?.api_revision), [31, 31]);
+    send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
+    await page.waitForFunction(() => window.__rexRuneApp.slots.selected.config.pending === null);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.locator(".rr-root").last().locator(".rr-pane-canvas").first().click();
+    assert.deepEqual(await page.evaluate(() => window.typed), ["a"], "Blur discards typing but keeps the existing action's destination");
+
     // A second bound key during a slow action must never release a partial command.
     const previousAction = driver.actionId;
     await page.keyboard.press("Control+j");

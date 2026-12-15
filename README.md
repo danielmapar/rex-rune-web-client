@@ -4,7 +4,9 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway that negotiates the Rex API. The stable server baseline is Rex 1.0.1 (revision 31).
 
-## What's new in web client 0.3.2
+## What's new in web client 0.3.3
+
+In 0.3.3, selecting a cached tab displays it immediately. Holding a shortcut no longer creates additional tabs. Settings keeps an update indicator after the notification disappears.
 
 The 0.3.2 release shares sizing and zoom logic across the two renderers and restores full compiler optimization for the WebAssembly terminal. The 0.3.1 patch keeps touch shortcuts in the active Rex mode, protects incomplete commands when shortcuts overlap, and keeps tab pins through reconnects and transfers.
 
@@ -31,6 +33,8 @@ The gateway controls which targets the user can access. In a Node.js 22+ gateway
 Only enable this for trusted servers authorized by your gateway. In the options to `mountRexRuneClient`, set `configTargets` to the approved target IDs and `localTargetId` to the ID of this computer. The client uses an existing slot and never starts a local server. With neither option set the client sends no config requests. The target list and server labels cannot opt in a host.
 
 Allow `client.keymap`, `server.config_reload`, `client.key`, `client.action` and `client.reply` only where appropriate. The gateway must forward the corresponding Rex events. Local bindings and unbindings win over the host’s. A Lua function bound directly to a key stays on its own host. Use a named `rex.action` for a portable command. The local server runs the action with the selected host name and remote session and pane IDs. No script executes in the page.
+
+Use HTTPS or localhost for shared actions. The relay uses Web Crypto to create a unique destination for each action. Once started, an action may finish on its original pane if the browser loses focus. Switching panes, tabs or connections invalidates the destination. Queued typing still requires uninterrupted focus.
 
 Host calls require an explicit `relayMethods` array such as `["session.list", "block.method:program_status"]`. Enforce the same or narrower permissions on the gateway. A call needs the current action’s random destination ID. Only one call may run at a time. Overlapping calls are refused. Each action is limited to 64 calls, with an eight-second timeout per call and no retries. Relayed session, window and pane selectors must match the active destination, including lists of IDs. Client control, attachment, pane ownership changes, data channels, server stop, Tailscale and changes to the host list are excluded. Typing waits for the action. Changes to the input destination invalidate queued input.
 
@@ -132,7 +136,7 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.2. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.3. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
 

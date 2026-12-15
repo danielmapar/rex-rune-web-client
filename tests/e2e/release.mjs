@@ -15,6 +15,22 @@ export async function releaseWorkflows(browser, port, step, axe) {
   try {
     await page.goto(url);
     await page.waitForSelector(".rr-pane-canvas");
+    await step("Switching a cached tab renders immediately even when the gateway has not answered", async () => {
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        const rpc = app._rpc.bind(app);
+        app._rpc = (request, ...args) => {
+          if (request.method !== "session.focus_window") return rpc(request, ...args);
+          return new Promise(resolve => { window.acknowledgeFocus = resolve; });
+        };
+      });
+      const tabs = page.locator(".rr-tab .rr-tab-main");
+      await tabs.nth(1).click();
+      await page.waitForFunction(() => window.acknowledgeFocus && document.querySelector(".rr-tab.active")?.dataset.windowId === "window:workstation-2");
+      await page.evaluate(() => window.acknowledgeFocus({}));
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");
@@ -172,13 +188,25 @@ export async function releaseWorkflows(browser, port, step, axe) {
       s.options.configTargets = [s.selectedTargetId];
       s.config.value = parseConfig({ bindings: [{ keys: ["ctrl+g"], action: "client.tab.new" }] });
     });
-    await page.keyboard.press("Control+g");
+    await page.keyboard.down("Control");
+    await page.keyboard.down("g");
+    await page.keyboard.down("g");
+    await page.keyboard.up("g");
+    await page.keyboard.up("Control");
     await page.waitForFunction(() => window.__rexRuneApp.transport._sessions()[0].windows.length === 1);
     await page.evaluate(() => {
       const s = window.__rexRuneApp;
       s.config.reset();
       delete s.options.configTargets;
     });
+    await page.keyboard.down("Control");
+    await page.keyboard.down("Alt");
+    await page.keyboard.down("t");
+    await page.keyboard.down("t");
+    await page.keyboard.up("t");
+    await page.keyboard.up("Alt");
+    await page.keyboard.up("Control");
+    await page.waitForFunction(() => window.__rexRuneApp.transport._sessions()[0].windows.length === 2);
     await revisions(page, step);
     await step("Active workspace detects a verified update without opening Settings", async () => {
       const manifest = JSON.parse(fs.readFileSync(new URL("../../dist/manifest.json", import.meta.url)));
@@ -204,6 +232,7 @@ export async function releaseWorkflows(browser, port, step, axe) {
       // A second manifest request would also download every file on this page.
       await page.waitForTimeout(100);
       assert.equal(checks, 1, "Stop background downloads once an upgrade has been verified");
+      await page.locator('[data-rr-ctl="settings-btn"] .rr-dot').waitFor();
     });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

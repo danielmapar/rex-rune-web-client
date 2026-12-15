@@ -51,6 +51,9 @@ export async function exerciseKeyboard(page, kb, focused) {
   });
   for (const autocorrect of [true, false]) {
     await settings({ autocorrect });
+    await page.keyboard.press("Backquote");
+    await page.keyboard.press("Backquote");
+    assert.deepEqual(await drain(), [String.fromCharCode(96)], "A failed hardware sequence emits its last character exactly once");
     await kb("ctrl").tap();
     await page.keyboard.insertText("b");
     await page.keyboard.insertText("x");

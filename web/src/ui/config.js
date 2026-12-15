@@ -258,7 +258,7 @@ export class ConfigController {
           continue;
         }
         // Holding an action key does not represent a second deliberate press.
-        if (ev.repeat && this.pending) return true;
+        if (ev.repeat && (b.action || this.pending)) return true;
         if (b.keys !== seq) {
           this.prefix = seq + " ";
           clearTimeout(this.timer);
@@ -292,7 +292,8 @@ export class ConfigController {
       return;
     }
     const version = c.version;
-    const current = () => host._validInput(ctx) && host.windowFocused && this.sources().includes(c) && c.version === version;
+    const sourceValid = () => this.sources().includes(c) && c.version === version;
+    const current = () => host._validInput(ctx) && host.windowFocused && sourceValid();
     const payload = { session_id: ctx.session, block_id: ctx.pane.blockId };
     const pending = { queue: [], current, ctx, bytes: 0, failed: false };
     this.pending = pending;
@@ -306,10 +307,12 @@ export class ConfigController {
       } else {
         Object.assign(payload, { action, args, origin: "key" });
         if (c !== this) {
+          if (!crypto.randomUUID) return host._toast("Shared actions require HTTPS or localhost.", "warn");
           const id = crypto.randomUUID();
           payload.server = host.hostLabel();
           payload.servers = [{ id, name: payload.server }];
-          relay = { id, host, current, ctx, seen: new Set(), busy: false };
+          const sameTarget = () => this.pending === pending && host._sameDestination(ctx) && sourceValid();
+          relay = { id, host, current: sameTarget, ctx, seen: new Set(), busy: false };
           c.relay = relay;
         }
       }

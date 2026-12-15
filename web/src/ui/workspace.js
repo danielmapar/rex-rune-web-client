@@ -426,6 +426,14 @@ export class RexRuneWorkspace {
       typing: target === this.imeEl, session: this.activeSessionId, win: this.activeWindowId };
   }
 
+  // Keep a running action scoped to its original pane across browser blur.
+  // Keystrokes also require uninterrupted focus and a matching input epoch.
+  _sameDestination(ctx) {
+    return this.active && !this.slotClosed && this.slots.selected === this && this.connState === "connected" &&
+      this.connGen === ctx.gen && this.activeSessionId === ctx.session && this.activeWindowId === ctx.win &&
+      this.panes.get(this.focusedBlockId) === ctx.pane && ctx.pane.mounted;
+  }
+
   _validInput(ctx) {
     const now = ctx && this._inputContext();
     return Boolean(now && ctx.epoch === now.epoch && ctx.pane === now.pane && ctx.gen === now.gen &&
@@ -1124,12 +1132,7 @@ export class RexRuneWorkspace {
       return;
     }
 
-    const grid = pane.renderer.getGridCssSize
-      ? pane.renderer.getGridCssSize(pane.cols, pane.rows)
-      : {
-          width: Math.ceil(Math.min(1000, Math.max(1, pane.cols)) * (pane.renderer.cellCssW || 8) + (pane.renderer.paddingPx ?? 8) * 2),
-          height: Math.ceil(Math.min(500, Math.max(1, pane.rows)) * (pane.renderer.cellCssH || 16) + (pane.renderer.paddingPx ?? 8) * 2),
-        };
+    const grid = pane.renderer.getGridCssSize(pane.cols, pane.rows);
     const overflowX = grid.width > rect.width + 1;
     const overflowY = grid.height > rect.height + 1;
     const vp = pane.viewportEl;
@@ -3408,6 +3411,8 @@ export class RexRuneWorkspace {
   }
 
   _sendMouseSgr(blockId, button, col1, row1, pressed, modes) {
+    // Motion (bit 32) is transient. Never let it crowd out queued typing.
+    if ((button & 32) && this.config.pending) return;
     if (modes & MODE_MOUSE_SGR) {
       this._sendPtyInput(blockId, `\x1b[<${button};${col1};${row1}${pressed ? "M" : "m"}`, { follow: false });
     }
@@ -3844,7 +3849,9 @@ export class RexRuneWorkspace {
       saveStoredSettings(this.slots.settings);
     }
     this._pushHistory(sessionId, windowId);
-    await this._rpc(rexRpc.focusWindow(sessionId, windowId)).catch(() => {});
+    // Publish the focus request before subscriptions. Its acknowledgement
+    // must never delay local focus or overwrite a newer selection.
+    void this._rpc(rexRpc.focusWindow(sessionId, windowId)).catch(() => {});
     const view = this.views.get(sessionId);
     if (view) view.active_window_id = windowId;
     this._renderAll({ focusTerminal: true });
@@ -4137,8 +4144,7 @@ export class RexRuneWorkspace {
         if (this.slotClosed || gen !== this.connGen) return;
         await refreshSource(this, sessionId, gen);
         if (this.slotClosed || gen !== this.connGen) return;
-        const wins = getSessionWindows(this.views.get(sessionId));
-        if (this.activeWindowId === windowId) this.activeWindowId = getWindowId(wins[0]) || null;
+        this._ensureActiveSelection();
         this._pruneOrphanPanes();
         this._renderAll();
         this._syncSubscriptions();
@@ -4851,7 +4857,7 @@ export class RexRuneWorkspace {
       }
       ev.preventDefault();
       ev.stopPropagation();
-      this._dispatchAction(action);
+      if (!ev.repeat) this._dispatchAction(action);
       return;
     }
 

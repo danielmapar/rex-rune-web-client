@@ -85,7 +85,7 @@ async function exercise(max, hold = 0) {
       const slot = {
         slots, selectedTargetId: id, options: { localTargetId: "local", configTargets: ["local"], relayMethods: ["session.list"] },
         settings: {}, windowFocused: true, connState: "connected", _rpc: rpc, hostLabel: () => "Host",
-        _validInput: () => true, _inputContext: () => ctx,
+        _validInput: () => true, _sameDestination: () => true, _inputContext: () => ctx,
         _toast: message => assert.fail(message),
       };
       slot.config = new ConfigController(slot);
@@ -109,6 +109,15 @@ async function exercise(max, hold = 0) {
     const config = local.config.value;
     assert.ok(config.bindings.some(b => b.keys === "ctrl+g" && b.action === "list_probe"));
     assert.ok(config.actions.some(a => a.name === "list_probe"));
+    const invoked = [];
+    local._dispatchAction = name => invoked.push(name);
+    assert.ok(local.config.key({ key: "m", ctrlKey: true, shiftKey: true }));
+    assert.equal(local.config.stack.at(-1)?.name, "jobs");
+    assert.ok(local.config.key({ key: "q" }), "exclusive mode consumes unmatched input");
+    assert.ok(local.config.key({ key: "n" }));
+    assert.deepEqual(invoked, ["client.tab.new"]);
+    assert.equal(local.config.stack.length, 0, "one-shot mode exits after the binding");
+    console.log("PASS real exclusive one-shot mode", revision);
     let handled;
     local._rpc = async desc => {
       const reply = await rpc(desc);
