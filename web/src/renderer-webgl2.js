@@ -1,3 +1,4 @@
+import { fontSpec } from "./appearance.js";
 // Zero-copy WebGL2 Instanced Glyph-Atlas Terminal Renderer.
 // - Reads flat 16-byte Rust WASM cells directly from WebAssembly.Memory via Uint32Array
 // - Mesa/ANGLE portable GLSL ES 3.00 shaders (no reserved identifiers)
@@ -261,6 +262,9 @@ export class WebGL2TerminalRenderer {
     }
 
     this.fontFamily = opts.fontFamily || "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace";
+    this.weight = opts.weight ?? 400;
+    this.bold = opts.bold ?? 700;
+    this.italic = opts.italic ?? false;
     this.fontSize = opts.fontSize || 13.5;
     this.lineHeight = opts.lineHeight || 1.25;
     this.paddingPx = opts.padding ?? 8;
@@ -346,12 +350,17 @@ export class WebGL2TerminalRenderer {
   }
 
   /** Only rebuilds the GPU glyph atlas when font metrics actually change (never on sidebar/mute toggles!). */
-  setFont({ fontFamily, fontSize, lineHeight, padding } = {}) {
+  setFont({ fontFamily, fontSize, lineHeight, padding,
+    weight = this.weight, bold = this.bold, italic = this.italic } = {}) {
+    const styleChanged = this.weight !== weight || this.bold !== bold || this.italic !== italic;
+    this.weight = weight;
+    this.bold = bold;
+    this.italic = italic;
     const nextFamily = fontFamily || this.fontFamily;
     const nextSize = fontSize || this.fontSize;
     const nextLH = lineHeight || this.lineHeight;
     const nextPad = typeof padding === "number" ? padding : this.paddingPx;
-    const fontChanged = nextFamily !== this.fontFamily || nextSize !== this.fontSize || nextLH !== this.lineHeight;
+    const fontChanged = styleChanged || nextFamily !== this.fontFamily || nextSize !== this.fontSize || nextLH !== this.lineHeight;
     const padChanged = nextPad !== this.paddingPx;
     if (!fontChanged && !padChanged) return false;
     this.fontFamily = nextFamily;
@@ -397,9 +406,7 @@ export class WebGL2TerminalRenderer {
   }
 
   _fontSpec(styleBits) {
-    const bold = (styleBits & 1) ? "700 " : "400 ";
-    const italic = (styleBits & 2) ? "italic " : "";
-    return `${italic}${bold}${this.fontSize * this.dpr}px ${this.fontFamily}`;
+    return fontSpec(this, styleBits, this.dpr);
   }
 
   _rebuildMetricsAndAtlas() {
@@ -634,8 +641,8 @@ export class WebGL2TerminalRenderer {
   }
 
   /** Renders the WASM terminal handle in ONE zero-copy WebGL2 instanced draw call. */
-  render(wasm, handle, { focused = true, force = false } = {}) {
-    const updated = wasm.prepareRender(handle);
+  render(wasm, handle, { focused = true, force = false, cursorOff = false, shape = 0, prepared = false } = {}) {
+    const updated = prepared || wasm.prepareRender(handle);
     if (!updated && !force && !this._needsRepaint) return false;
     this._needsRepaint = false;
 
@@ -696,9 +703,9 @@ export class WebGL2TerminalRenderer {
 
     const cm = wasm.cursorAndModes(handle);
     const inViewport = cm.y < this.rows && cm.x < this.cols;
-    const cursorVis = inViewport && (cm.copyModeActive || ((cm.modes & MODE_CURSOR_VISIBLE) !== 0 && wasm.viewportOffset(handle) === 0));
+    const cursorVis = !cursorOff && inViewport && (cm.copyModeActive || ((cm.modes & MODE_CURSOR_VISIBLE) !== 0 && wasm.viewportOffset(handle) === 0));
     // Unfocused terminal uses hollow outline box (style 5) matching Rex Rune!
-    const cursorStyle = cm.copyModeActive ? 4 : (focused ? (cm.cursorStyle || 1) : 5);
+    const cursorStyle = cm.copyModeActive ? 4 : (focused ? (shape || cm.cursorStyle || 1) : 5);
 
     const gl = this.gl;
     gl.useProgram(this.program);

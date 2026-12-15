@@ -24,6 +24,7 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
         targetsUrl: "/slots/targets", wsBaseUrl: "/slots/ws", allowChoices: true,
       });
       window.__rexRuneApp = mountRexRuneClient(document.getElementById("app"), {
+        configTargets: ["drv-1", "drv-2"], localTargetId: "drv-1", relayMethods: ["server.version"],
         transport, wasmUrl: "/dist/rex_rune_wasm.wasm",
       });
     });
@@ -38,6 +39,50 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     const rpc = () => page.evaluate(() => Promise.all(window.__rexRuneApp.slots.items.map(async slot =>
       (await slot.transport.rpc("server.version")).api_revision)));
     assert.deepEqual(await rpc(), [31, 31]);
+    await page.waitForFunction(() => window.__rexRuneApp.slots.selected.config.sources().length === 2 && window.__rexRuneApp.slots.selected.panes.get("block:gw-1")?.hydrated);
+    await page.locator(".rr-root").last().locator(".rr-pane-canvas").first().click();
+    await page.evaluate(() => {
+      window.typed = [];
+      window.__rexRuneApp.slots.selected.transport.sendInput = (_, text) => { window.typed.push(text); return true; };
+    });
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await waitFor(() => driver.actionId, "Named action should run only on the trusted local socket");
+    const { payload } = driver.messages.find(m => m.method === "client.action");
+    assert.equal(payload.server, "Builder");
+    assert.equal(payload.block_id, "block:gw-1");
+    assert.equal(payload.session_id, "session:gw-1");
+    assert.equal(payload.action, "check");
+    assert.ok(!builder.messages.some(m => m.method === "client.action"));
+    const call = (id, method, server = payload.servers[0].id) =>
+      ({ type: "rex.event", payload: { type: "client_call_requested", payload: { call_id: id, server, method } } });
+    const answers = () => driver.messages.filter(m => m.method === "client.reply");
+    const versions = () => builder.messages.filter(m => m.method === "server.version").length;
+    const count = versions();
+    send(builder.socket, call("forgery", "server.version"));
+    send(driver.socket, call("1", "server.version", "wrong"));
+    send(driver.socket, call("2", "client.inspect"));
+    await page.keyboard.press("a");
+    assert.deepEqual(await page.evaluate(() => window.typed), []);
+    send(driver.socket, call("3", "server.version"));
+    await waitFor(() => answers().length === 3, "Action replies");
+    assert.deepEqual(answers().map(a => a.payload.error?.code || a.payload.result.api_revision), ["refused", "refused", 31]);
+    send(driver.socket, call("3", "server.version"));
+    await waitFor(() => answers().length === 4, "Duplicate call refused");
+    assert.equal(versions(), count + 1);
+    send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
+    await page.waitForFunction(() => window.typed.join("") === "a");
+    await page.keyboard.press("Control+,");
+    await page.getByRole("tab", { name: "Shortcuts", exact: true }).click();
+    await page.getByText("/local/init.lua", { exact: true }).waitFor();
+    await page.getByText("/remote/init.lua", { exact: true }).waitFor();
+    await page.getByText(/Local Lua function keys are skipped/).waitFor();
+    await page.getByRole("checkbox", { name: /Use this computer/ }).uncheck();
+    assert.equal(await page.getByText("/local/init.lua", { exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+j");
+    await page.getByRole("tab", { name: "Terminal", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
     const prompt = { type: "choice.request", id: "project", title: "Project",
       choices: [{ id: "one", label: "First project" }, { id: "two", label: "Second project" }] };
     const replies = c => c.messages.filter(m => m.type === "choice.result");

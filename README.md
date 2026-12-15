@@ -2,23 +2,37 @@
 
 > **Independent project.** This web client is separate from [Rex Rune](https://github.com/shuv1337/rex-rune). It is not part of Rex Rune and is not maintained by its developers. Please [report web client bugs and request features here](https://github.com/danielmapar/rex-rune-web-client/issues).
 
-A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway using the Rex 1.0.1 API (revision 31).
+A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway that negotiates the Rex API. The stable server baseline is Rex 1.0.1 (revision 31).
 
-## What's new in web client 0.2.3
+## What's new in web client 0.3.0
 
-See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0) and [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1).
+See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0), [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1) and [0.21.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.21.0).
 
+- **Moving tabs** — Choose **Move tab to previous session** or **Move tab to next session** in Commands. The tab moves to the end of the adjacent session on that host. You stay in the current session. Both actions can be assigned keys in Settings → Shortcuts. Requires API 22 or newer.
+- **Terminal appearance** — Choose font weights, italic text and fallback families in Settings → Terminal. Changes apply to every open slot. Automatic bold aims for 300 above the regular weight. Enable cursor blinking with a preset or a custom 400–10,000 ms cycle. Off is the default. Force style overrides a program’s steady cursor request. Reduced motion keeps the cursor steady.
+- **Interface** — Enable rounded corners on floating panes. Set Undo Close to Off, 30 seconds, one minute, two minutes or five minutes. API 33+ honors custom durations. API 20–32 uses one minute unless Off. Earlier revisions cannot restore closed programs. With **If a program is running**, verified idle shells can skip confirmation with a ten-minute hold on API 33+. Missing process data keeps the question.
+- **Shared config** — With a trusted local connection, use that machine’s shortcuts, modes and named actions in remote sessions. Settings → Shortcuts lists config paths and lets you turn sharing off. Commands can reload either config or copy its reported path. See [Gateway configuration](#gateway-configuration).
 - **Workspace slots** — Open **⋯** and choose a host under **Add workspace slot**. Up to four slots can run side by side, each with its own connection, session, tab strip and terminal input. Use **⋯** to swap slots, switch sessions or split the focused pane. **Close slot** disconnects that view and leaves the remote session running. **Close pane** ends its process.
 - **Tabs and focus** — Right-click a tab to pin it to the toolbar, mute it or move it between sessions on that host. Drag tabs to reorder them, double-click to rename and middle-click to close. Title and status changes keep the selected tab visible. Switching apps closes context menus and clears the focus outline. Other dialogs stay open. Terminal escape sequences cannot write to the clipboard.
 - **Panes** — Hover a header for controls or choose **Reveal pane headers**. A single pane in a wide slot shares the slot header. Double-click a divider to restore a 50/50 split. Click **Zoomed** to bring back the other panes. Compact mode keeps floating edges visible. Copy Mode shows the selection style and pending keys, including on narrow screens.
 - **Activity** — Use **Ctrl+Shift+A**, then ↑/↓ to select a tab. Switch between **By session** and **By priority** with ←/→ or the sidebar buttons. Enter opens the same selection even after regrouping.
-- **Settings** — Search by control name, press Enter to jump to it, and choose a local monospace font or theme without leaving Settings. Where the browser supports Local Font Access, **Show installed fonts** requests permission to list fonts on this device. Only the selected family is saved. **Updates** checks the host's web manifest when opened. If a newer web client is deployed, **Reload to finish** reconnects the page. Local slots and selections reset.
+- **Settings** — Search by control name, press Enter to jump to it, and choose a local monospace font or theme without leaving Settings. Where the browser supports Local Font Access, **Show installed fonts** requests permission to list fonts on this device. Only the chosen family and its reported weights are saved. The workspace checks the host’s web manifest during active use and when you open **Updates**. If a newer web client is deployed, **Reload to finish** reconnects the page. Local slots and selections reset.
 
 The browser uses the host's authenticated HTTP/WebSocket gateway. Native display drivers, desktop window management, the Rune toolkit and desktop installer remain specific to the desktop app. The web client does not install software, scan a tailnet or run SSH in the browser.
 
 ## Gateway configuration
 
-The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target. To share concurrent probes, create a single `const discover = createTargetDiscovery(probe, 5000)` per authorized inventory and call `await discover(authorizedInventory)` for each request. Import the factory from the same module. Use immutable records and replace them when the endpoint changes. The adapter runs up to four probes per lookup and passes an AbortSignal as the second argument. Honor the signal to release resources at the three-second deadline. Rate-limit the gateway endpoint.
+The gateway controls which targets the user can access. In a Node gateway, import `discoverTargets` from `rex-rune-web-client/gateway-targets` and call `await discoverTargets(authorizedInventory, probe)`. Give it the records this user may access and a function that resolves to `true` for an available Rex server. The adapter runs `filterTargets` before calling the probe and returns only `id`, `label` and `available`. Recheck authorization at WebSocket connection time. It skips the exact Tailscale `tag:mullvad-exit-node` tag in `Tags` or `tags`, keeping personal exit nodes. The browser also filters the list before choosing a target. To share concurrent probes, create a single `const discover = createTargetDiscovery(probe, 5000, 3000)` per authorized inventory and call `await discover(authorizedInventory)` for each request. Import the factory from the same module. Set an opaque `endpointVersion` on each record and change it whenever the destination changes. Clones with the same ID and version share a check. Without a version, keep the records immutable and replace them on change. A factory holds up to 256 cache entries and runs up to four probes across all lookups. The whole lookup has a three-second deadline. The second argument sets cache lifetime in milliseconds and the third sets the overall timeout. Up to 64 extra probes can wait. Unchecked targets are reported unavailable. If a probe ignores cancellation, terminate the unresponsive workers before calling `discover.reset()` to clear their slots. Honor the second argument, an AbortSignal, to release resources even on timeout. Rate-limit the gateway endpoint.
+
+### Optional server config
+
+Only enable this for trusted servers authorized by your gateway. In the options to `mountRexRuneClient`, set `configTargets` to the approved target IDs and `localTargetId` to the ID of this computer. The client uses an existing slot and never starts a local server. With neither option set the client sends no config requests. The target list and server labels cannot opt in a host.
+
+Allow `client.keymap`, `server.config_reload`, `client.key`, `client.action` and `client.reply` only where appropriate. The gateway must forward the corresponding Rex events. Local bindings and unbindings win over the host’s. A Lua function bound directly to a key stays on its own host. Use a named `rex.action` for a portable command. The local server runs the action with the selected host name and remote session and pane IDs. No script executes in the page.
+
+Host calls require an explicit `relayMethods` array such as `["session.list", "block.method:program_status"]`. Enforce the same or narrower permissions on the gateway. A call needs the current action’s random destination ID. Calls are serialized, limited to 64 per action and timed out after eight seconds with no retry. Client control, attachment, data channels, server stop, Tailscale and changes to the host list are excluded. Typing waits for the action. Changes to the input destination invalidate queued input.
+
+### SSH forwarding
 
 For a Rex-only SSH gateway, an operator can run the optional [OpenSSH helper](scripts/forward-rex.mjs) on a Unix gateway host with Node.js. Configure a trusted SSH alias and host key first. Use an unused path in a private directory owned by the gateway user.
 
@@ -45,7 +59,7 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
 
 ## Browser benchmarks
 
-The [0.2.2 hardware run](benchmarks/hardware.json) compared 0.1.0 and 0.2.2 in Chrome 159 on an Intel Iris Xe. It alternated builds over seven trials per engine and records quartiles. The median CJK p99 dropped from 148.3 to 41.2 ms on Canvas2D and rose from 2.8 to 3.3 ms on WebGL2. Canvas2D still exceeded a 16.7 ms frame budget on slow frames. Four-pane bursts went from 9.8 to 12.9 ms on Canvas2D and from 15.6 to 15.5 ms on WebGL2. The Canvas2D search went from 8.3 to 11.4 ms. The separate four-slot run took 43.3 ms for all 32,000 lines through the next frame. Version 0.1.0 lacked slots, so only the four-pane harness has a baseline. The machine had concurrent workloads and most quartile ranges overlap. See [how to reproduce the measurements](RELEASE-COVERAGE.md#paired-desktop-gpu-timing).
+The [paired hardware run](benchmarks/hardware.json) compares 0.2.3 with 0.3.0 on the same Intel Iris Xe in Chrome 159. Seven trials alternate builds for each renderer and the four-slot workspace. The workstation was shared with other jobs. Use the quartiles and raw slot samples when interpreting the medians. The CJK and TUI timings measure frame submission. Display and compositor latency are separate.
 
 ### Software rendering comparison for 0.2.1
 
@@ -77,8 +91,8 @@ npm run build                           # Builds wasm32-unknown-unknown (+simd12
 npm run test:rust                       # cargo clippy -D warnings + cargo test (18 Rust core & WASM tests)
 npm run test:unit                       # Node WASM + rev-31 schema + transport + security + memory bound unit tests
 npm run test:e2e                        # Chromium workspace, mobile, gateway and accessibility tests
-npm run test:e2e -- --webkit            # WebKit workspace and mobile keyboard tests
-npm run test:e2e -- --firefox           # Firefox workspace and mobile keyboard tests
+npm run test:e2e -- --webkit            # Full WebKit suite including mobile controls
+npm run test:e2e -- --firefox           # Full Firefox suite including Canvas2D fallback
 npm run test:e2e -- --chrome            # Optional installed Chrome on Linux with ANGLE OpenGL
 (cd benchmarks && npm ci) && npm run bench   # Reproduces isolated 3-trial Chromium benchmarks -> benchmarks/results.json
 ```
@@ -116,7 +130,7 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. A changed file list needs a normal reload after the host finishes deploying. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.0. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
 

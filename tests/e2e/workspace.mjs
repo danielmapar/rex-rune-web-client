@@ -64,12 +64,18 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
         const writes = [];
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => writes.push(text) } });
         window.dispatchEvent(new Event("blur"));
-        app._writeClipboard("blocked");
+        const { handle } = app.panes.get(app.focusedBlockId);
+        app.wasm.feed(handle, new TextEncoder().encode("\x1b[Hcopy me"));
+        app.wasm.setSelection(handle, 0, 0, 0, 6);
+        window.writes = writes;
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "C", ctrlKey: true, shiftKey: true }));
         return [app.ctxMenu.isOpen(), app.rootEl.classList.contains("has-focus"), writes.length];
       });
       assert.deepEqual(blurred, [false, false, 0]);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await page.waitForFunction(() => document.activeElement === window.__rexRuneApp.imeEl);
+      await keys("Control+Shift+c");
+      assert.deepEqual(await page.evaluate(() => window.writes), ["copy me"]);
       await keys("Control+k");
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
       await page.locator(".rr-palette-dialog").waitFor();
@@ -143,6 +149,7 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       const picker = page.getByLabel("Terminal font family");
       assert.equal(await page.evaluate(() => window.fontQueries), 0);
       await page.getByRole("button", { name: "Show installed fonts" }).click();
+      await page.getByRole("status").filter({ hasText: /permission in site settings/ }).waitFor();
       await page.getByRole("button", { name: "Retry installed fonts" }).click();
       await picker.selectOption({ label: "Fixture Mono" });
       assert.equal(await picker.locator("option", { hasText: "Fixture Mono" }).count(), 1);
@@ -184,6 +191,27 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       await builder.locator(".rr-pane-canvas").waitFor();
       assert.equal(await page.locator(".rr-slot .rr-tabs").count(), 2);
       assert.equal(wasmRequests, before, "Slot reuses the compiled module");
+      await page.evaluate(() => {
+        const slot = window.__rexRuneApp.slots.selected;
+        const wins = slot._activeView().windows;
+        for (let i = 0; i < 8; i++) wins.push({ ...wins[1], window_id: "synthetic-" + i, label: "Long terminal title " + i });
+        slot.activeWindowId = wins.at(-1).window_id;
+        slot._renderToolbar();
+      });
+      await page.waitForFunction(() => {
+        const slot = window.__rexRuneApp.slots.selected;
+        const strip = slot.toolbarEl.querySelector(".rr-tabs");
+        const active = strip.querySelector(".rr-tab.active").getBoundingClientRect();
+        const rail = strip.getBoundingClientRect();
+        return strip.scrollLeft > 0 && active.left >= rail.left - 1 && active.right <= rail.right + 1;
+      });
+      await page.evaluate(() => {
+        const slot = window.__rexRuneApp.slots.selected;
+        const wins = slot._activeView().windows;
+        wins.splice(2);
+        slot.activeWindowId = wins[0].window_id;
+        slot._renderToolbar();
+      });
       const persisted = await page.evaluate(() => {
         const [a, b] = window.__rexRuneApp.slots.items;
         a._updateSettings({ showWorkingWord: true });

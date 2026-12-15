@@ -1,3 +1,6 @@
+import * as chrome from "./chrome.js";
+import { ConfigController } from "./config.js";
+import { blocksFor, CloseHistory, transferTab } from "./closing.js";
 // Full Rex Rune Web Workspace Orchestrator.
 // Combines Rust WASM SIMD128 VT core + Zero-Copy WebGL2 Instanced Renderer +
 // Rex 1.0.1 API Revision 31 transport + right-click menus, inline tab rename,
@@ -66,6 +69,7 @@ import { ModalController } from "./modals.js";
 import { TerminalInput } from "./terminal-input.js";
 import { WorkspaceSlots } from "./slots.js";
 import { filterTargets } from "../transport.js";
+import { CursorClock, fontOptions } from "../appearance.js";
 import { MobileKeyBar } from "./keybar.js";
 
 const SETTINGS_STORAGE_KEY = "rex-rune-web.settings.v1";
@@ -104,6 +108,10 @@ const DEFAULT_SETTINGS = Object.freeze({
   paneHeaders: "density",     // density | always | hover | never
   showTabNumbers: true,
   confirmClose: true,
+  undoSeconds: 60,
+  blinkSpeed: "off",
+  blinkMs: 1000,
+  cursorShape: 1,
   confirmPaste: true,
   copyOnSelect: false,
   uiScale: 1.0,
@@ -166,6 +174,7 @@ function saveStoredSettings(settings) {
 export class RexRuneWorkspace {
   constructor(container, options = {}, slots = new WorkspaceSlots(container), initialTarget = null) {
     this.slots = slots;
+    this.cursorClock = new CursorClock();
     this.windowFocused = document.hasFocus() && !document.hidden;
     this.container = container;
     this.options = options;
@@ -231,7 +240,8 @@ export class RexRuneWorkspace {
     this.focusedBlockId = null;
     this.inlineRenameWindowId = null;
     this.sidebarFilter = "";
-    this.undoAvailable = false;
+    this.history = new CloseHistory(this);
+    this.config = new ConfigController(this);
 
     // Floating pane state (client overlay geometry + minimized state).
     this.localFloating = new Map();    // blockId -> { x, y, width, height, minimized, z }
@@ -396,6 +406,7 @@ export class RexRuneWorkspace {
   }
 
   _resetInput() {
+    this.cursorClock.reset();
     this._inputEpoch++;
     this.input?.reset();
     this.keyBar?.cancel();
@@ -839,6 +850,8 @@ export class RexRuneWorkspace {
         this.connState = st;
         this.connDetail = detail || "";
         if (st !== "connected") {
+          this.history.reset();
+          this.config.reset();
           if (this._gatewayPrompt) this.palette.close();
           this._resetInput();
           this._expirePasteModal(null);
@@ -873,7 +886,7 @@ export class RexRuneWorkspace {
         this.gatewayManagedHydration = Boolean(info.gatewayManagedHydration);
         this.serverInfo = {
           serverVersion: sanitizeDisplayText(info.server_version, ""),
-          apiRevision: Number.isFinite(Number(info.api_revision)) ? Number(info.api_revision) : 0,
+          apiRevision: Number.isInteger(info.api_revision) ? Math.min(41, Math.max(0, info.api_revision)) : 0,
         };
         // On connect/reconnect, clear stale hydration, inflight view counters, and progress/activity state (S3-R6-P3-5 / S4-R5-P1-03).
         this._lastSubSig = "";
@@ -890,6 +903,7 @@ export class RexRuneWorkspace {
           if (this.wasm) this.wasm.reset(pane.handle);
           pane.dirty = true;
         }
+        void this.config.read();
         await this._bootstrapSessions(gen);
         if (gen !== this.connGen || this.slotClosed) return;
         this.fitAllVisiblePanes(true);
@@ -1321,6 +1335,8 @@ export class RexRuneWorkspace {
   connectTarget(targetId) {
     if (this.slotClosed) return this.slots.selected?.connectTarget(targetId);
     if (!targetId || !this.transport) return;
+    this.history.reset();
+    this.config.reset();
     this._markOperatorActivity();
     this._closeSlotModals();
     this._clearReauthInputState();
@@ -1587,7 +1603,7 @@ export class RexRuneWorkspace {
         if (gen !== this.connGen || !v || typeof v !== "object") return;
         this.serverInfo = {
           serverVersion: sanitizeDisplayText(v.rex_version || v.version, this.serverInfo.serverVersion),
-          apiRevision: v.api_revision ?? this.serverInfo.apiRevision,
+          apiRevision: this.serverInfo.apiRevision, // WELCOME selects the revision. server.version is only a ceiling.
         };
       }).catch(() => {});
 
@@ -1664,6 +1680,8 @@ export class RexRuneWorkspace {
     const eventSid = payload?.session_id || null;
     const sid = eventSid || this.activeSessionId;
     const name = String(eventName || "");
+    if (name === "client_call_requested") return void this.config.requested(payload || {});
+    if (name === "config_reloaded" || name === "keymap_changed") return void this.config.read();
 
     // Ignore high-frequency per-keystroke/block events so they never trigger session.view RPC storms!
     if (name === "block_event" || name === "block.event" || name === "block_output" || name === "ports_changed") {
@@ -1872,13 +1890,18 @@ export class RexRuneWorkspace {
     }
   }
 
-  renderFrame() {
+  renderFrame(now = performance.now()) {
     if (!this.active || !this.wasm || this.slotClosed) return;
     for (const pane of this.panes.values()) {
-      if (pane.mounted && pane.renderer && pane.dirty && (!pane.syncOutput || pane.syncLatched)) {
+      if (pane.mounted && pane.renderer && (!pane.syncOutput || pane.syncLatched)) {
+        const focused = this.windowFocused && this.slots.selected === this && pane.blockId === this.focusedBlockId;
+        if (!pane.dirty && !pane.overlayActive && (!focused || this.settings.blinkSpeed === "off")) continue;
         try {
+          const changed = this.cursorClock.tick(this, pane, focused, now);
+          if (!pane.dirty && !changed) continue;
           pane.renderer.render(this.wasm, pane.handle, {
-            focused: this.windowFocused && this.slots.selected === this && pane.blockId === this.focusedBlockId,
+            focused, cursorOff: pane.overlayActive, force: true, prepared: pane.prepared,
+            shape: this.settings.forceCursor ? this.settings.cursorShape : 0,
           });
           pane.dirty = false;
         } catch {
@@ -1897,6 +1920,7 @@ export class RexRuneWorkspace {
   _applySettingsToDom() {
     const theme = this._currentTheme();
     applyThemeCssVars(this.rootEl, theme);
+    this.rootEl.classList.toggle("rounded", Boolean(this.settings.rounded));
     this.rootEl.classList.toggle("no-outline", this.settings.activePaneOutline === false);
     this.rootEl.dataset.density = this.settings.density || "comfortable";
     this.rootEl.dataset.paneHeaders = this.settings.paneHeaders || "density";
@@ -1914,12 +1938,7 @@ export class RexRuneWorkspace {
       if (pane.renderer) {
         try {
           pane.renderer.setTheme(theme);
-          pane.renderer.setFont({
-            fontFamily: this.settings.fontFamily,
-            fontSize: this.settings.fontSize,
-            lineHeight: this.settings.lineHeight,
-            padding: this.settings.padding,
-          });
+          pane.renderer.setFont(fontOptions(this.settings));
           pane.dirty = true;
         } catch {
           // If new font size exceeds WebGL2 MAX_TEXTURE_SIZE, deliberately activate Canvas2D fallback (R4-P1-04)!
@@ -1947,6 +1966,7 @@ export class RexRuneWorkspace {
   _applySettingsPatch(patch, { preserveToolbarFocus = true } = {}) {
     const rendererChanged = Boolean(patch.renderer && patch.renderer !== this.settings.renderer);
     this.settings = { ...this.settings, ...patch };
+    if ("shareConfig" in patch) this.config.clearMode();
     if ("autocorrect" in patch) this.input.clearWord();
     if (patch.openKeyboardManually) {
       this._keyboardWanted = false;
@@ -1962,7 +1982,17 @@ export class RexRuneWorkspace {
         }
       }
     }
-    this._applySettingsToDom();
+    if (rendererChanged || ["themeId", "fontFamily", "fontWeight", "boldWeight", "fontItalic", "fallbackFonts", "fontSize",
+      "padding", "lineHeight", "density", "paneHeaders", "rounded", "activePaneOutline", "uiScale", "autocorrect",
+      "customThemes", "keyBarMode", "hiddenKeys", "keyOrder", "characters", "customKeys"].some(key => key in patch)) {
+      this._applySettingsToDom();
+    } else if (["forceCursor", "cursorShape", "blinkMs", "blinkSpeed"].some(key => key in patch)) {
+      this.cursorClock.reset();
+      for (const pane of this.panes.values()) pane.dirty = true;
+    } else {
+      this.keyBar.configure();
+      this._scheduleVisualViewportSync();
+    }
     this._updatePaneHeaders();
     this._renderChrome({ preserveToolbarFocus });
     this._scheduleFit();
@@ -2278,564 +2308,31 @@ export class RexRuneWorkspace {
     this._renderSidebar();
   }
 
-  _tabLabel(win, index) {
-    if (!sanitizeDisplayText(win?.label)) {
-      const first = collectWindowBlocks(win)[0];
-      const live = this.panes.get(first?.block_id)?.liveTitle;
-      if (live && !sanitizeDisplayText(first?.label)) return live;
-    }
-    return resolveTabLabel(win, index);
-  }
+  _tabLabel(...args) { return chrome.tabLabel(this, ...args); }
 
   hostLabel() {
     const target = this.targets.find(t => t.id === this.selectedTargetId);
     return sanitizeDisplayText(target?.label, target?.id || "Rex");
   }
 
-  _revealTab() {
-    const strip = this.toolbarEl.querySelector(".rr-tabs");
-    const active = strip?.querySelector(".rr-tab.editing") || strip?.querySelector(".rr-tab.active");
-    if (!active) return;
-    const rail = strip.getBoundingClientRect(), tab = active.getBoundingClientRect();
-    if (tab.left < rail.left || tab.width > rail.width) strip.scrollLeft += tab.left - rail.left;
-    else if (tab.right > rail.right) strip.scrollLeft += tab.right - rail.right;
-  }
+  _revealTab(...args) { return chrome.revealTab(this, ...args); }
 
-  pinButtons() {
-    const buttons = [];
-    for (const [wid, sid] of this.pinned) {
-      const windows = getSessionWindows(this.views.get(sid));
-      const index = windows.findIndex(win => getWindowId(win) === wid);
-      if (index === -1) continue;
-      const label = this.hostLabel() + " · " + this._tabLabel(windows[index], index);
-      buttons.push(el("button", {
-        type: "button", class: "rr-pin", text: label, title: label,
-        "data-pin": this.slotId + "/" + wid,
-        "data-rr-ctl": "pin-" + wid,
-        "aria-current": String(this.slots.selected === this && this.activeWindowId === wid),
-        onClick: () => {
-          this.slots.select(this);
-          this._focusWindow(sid, wid);
-        },
-        onContextmenu: ev => {
-          ev.preventDefault();
-          this.slots.select(this);
-          this._openTabContextMenu(ev.clientX, ev.clientY, sid, windows[index], index, windows);
-        },
-      }));
-    }
-    return buttons;
-  }
+  pinButtons(...args) { return chrome.pinButtons(this, ...args); }
 
-  _renderToolbar({ preserveFocus = false } = {}) {
-    const prevFocus = preserveFocus && document.activeElement instanceof HTMLElement && this.toolbarEl.contains(document.activeElement)
-      ? {
-          ctl: document.activeElement.getAttribute("data-rr-ctl"),
-          winId: document.activeElement.closest("[data-window-id]")?.getAttribute("data-window-id") || null,
-          isClose: document.activeElement.classList.contains("rr-tab-close"),
-        }
-      : null;
-
-    const view = this._activeView();
-    const wins = getSessionWindows(view);
-    const allEntries = this._allWindowSummaries();
-    const globalAct = this.activity.globalSummary(allEntries, this.activeWindowId);
-
-    const session = this.sessions.find(s => getSessionId(s) === this.activeSessionId);
-    const targetSelect = el("select", {
-      class: "rr-host-select",
-      "data-rr-ctl": "target-select",
-      "aria-label": "Rex host",
-      disabled: !this.targets.length,
-      onChange: (ev) => this.connectTarget(ev.target.value),
-    }, ...(this.targets.length
-      ? this.targets.map((t) => el("option", {
-          value: t.id,
-          selected: t.id === this.selectedTargetId,
-          text: `${sanitizeDisplayText(t.label, t.id)}${t.available ? "" : " (offline)"}`,
-        }))
-      : [el("option", { value: "", text: "No hosts configured" })]));
-
-    const troubleMap = {
-      connecting: ["info", "Connecting…"],
-      reconnecting: ["warn", this.connDetail || "Reconnecting…"],
-      idle_disconnected: ["warn", "Paused (inactivity)"],
-      disconnected: ["warn", "Disconnected"],
-      auth_expired: ["crit", "Sign in required"],
-      error: ["crit", "Offline"],
-    };
-    const trouble = troubleMap[this.connState] || null;
-    const showReconnect = (
-      this.connState === "reconnecting" ||
-      this.connState === "idle_disconnected" ||
-      this.connState === "disconnected" ||
-      this.connState === "error" ||
-      this.connState === "idle"
-    ) && Boolean(this.selectedTargetId);
-
-    const tabNodes = wins.map((w, idx) => {
-      const wid = getWindowId(w);
-      const isAct = wid === this.activeWindowId;
-      const tabName = this._tabLabel(w, idx);
-      const blocks = collectWindowBlocks(w);
-      const bids = blocks.map((b) => b.block_id).filter(Boolean);
-      const act = this.activity.summarizeWindow(wid, bids);
-
-      if (this.inlineRenameWindowId === wid) {
-        const inp = el("input", {
-          type: "text",
-          class: "rr-tab-rename-input",
-          value: tabName,
-          "aria-label": "Rename tab",
-          onClick: (ev) => ev.stopPropagation(),
-        });
-        let done = false;
-        const finish = (commit) => {
-          if (done) return;
-          done = true;
-          const next = inp.value.trim();
-          this.inlineRenameWindowId = null;
-          if (commit && next && next !== tabName) {
-            this._renameWindow(this.activeSessionId, wid, next);
-          } else {
-            this._renderToolbar();
-            this._renderSidebar();
-          }
-        };
-        inp.addEventListener("keydown", (ev) => {
-          ev.stopPropagation();
-          if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
-          else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
-        });
-        // Defer blur commit by one macrotask so clicking toolbar controls during inline rename completes cleanly!
-        inp.addEventListener("blur", () => setTimeout(() => {
-          if (document.hasFocus() && !document.hidden && document.activeElement !== inp) finish(true);
-        }, 0));
-        queueMicrotask(() => { inp.focus(); inp.select(); });
-        return el("div", { class: "rr-tab active editing", "data-window-id": wid }, inp);
-      }
-
-      let wordChip = null;
-      if (act.state === "waiting") wordChip = el("span", { class: "rr-tab-word warn", text: "Needs you" });
-      else if (act.state === "error") wordChip = el("span", { class: "rr-tab-word danger", text: "Error" });
-      else if (act.state === "paused") wordChip = el("span", { class: "rr-tab-word warn", text: act.progressPct ? `Paused ${act.progressPct}%` : "Paused" });
-      else if (!isAct && act.state === "done") wordChip = el("span", { class: "rr-tab-word accent", text: "Done" });
-      else if (!isAct && act.bell) wordChip = el("span", { class: "rr-tab-word warn", text: "Bell" });
-      else if (this.settings.showWorkingWord && act.state === "working" && !act.progressState) {
-        wordChip = el("span", { class: "rr-tab-word muted", text: "Working" });
-      }
-
-      const progressBar = act.progressState
-        ? el("span", {
-            class: `rr-tab-progress state-${act.progressState}`,
-            style: { width: `${Math.max(8, act.progressPct || 100)}%` },
-          })
-        : null;
-
-      return el("div", {
-        class: `rr-tab${isAct ? " active" : ""}`,
-        "data-window-id": wid,
-        draggable: "true",
-        onDragstart: ev => {
-          this.draggedTab = { sid: this.activeSessionId, wid };
-          ev.dataTransfer.effectAllowed = "move";
-          ev.dataTransfer.setData("application/x-rex-tab", wid);
-        },
-        onDragend: () => { this.draggedTab = null; },
-        onDragover: ev => { if (this.draggedTab) ev.preventDefault(); },
-        onDrop: ev => {
-          ev.preventDefault();
-          const tab = this.draggedTab;
-          this.draggedTab = null;
-          if (tab && tab.wid !== wid && tab.sid === this.activeSessionId) this._moveWindow(tab.sid, tab.wid, idx);
-        },
-        title: `${tabName} — Right-click for menu, double-click to rename`,
-        onAuxclick: (ev) => {
-          if (ev.button === 1) {
-            ev.preventDefault();
-            this._requestCloseWindow(this.activeSessionId, wid, tabName);
-          }
-        },
-        onContextmenu: (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this._openTabContextMenu(ev.clientX, ev.clientY, this.activeSessionId, w, idx, wins);
-        },
-      },
-        el("button", {
-          type: "button",
-          class: "rr-tab-main",
-          "aria-current": isAct ? "page" : "false",
-          onClick: () => this._focusWindow(this.activeSessionId, wid),
-          onDblclick: (ev) => {
-            ev.stopPropagation();
-            this._startInlineTabRename(wid);
-          },
-        },
-          this.settings.showTabNumbers && idx < 9 ? el("span", { class: "rr-tab-num", text: String(idx + 1) }) : null,
-          el("span", { class: "rr-tab-title", text: tabName }),
-          wordChip,
-          act.muted ? icon("bellOff", 11) : null,
-        ),
-        el("button", {
-          type: "button",
-          class: "rr-tab-close",
-          "aria-label": `Close tab ${tabName}`,
-          title: "Close tab",
-          onClick: (ev) => {
-            ev.stopPropagation();
-            this._requestCloseWindow(this.activeSessionId, wid, tabName);
-          },
-        }, icon("close", 11)),
-        progressBar,
-      );
-    });
-
-    const tabStrip = el("nav", { class: "rr-tabs", "aria-label": "Session tabs" },
-      ...tabNodes,
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn sm",
-        "data-rr-ctl": "new-tab",
-        disabled: this.connState !== "connected" || !this.activeSessionId,
-        "aria-label": "New tab",
-        title: "New tab (Ctrl+Alt+T)",
-        onClick: () => this._newWindow(this.activeSessionId),
-      }, icon("plus", 14)),
-    );
-
-    let activityChip = null;
-    if (globalAct.totalAttention > 0) {
-      const parts = [];
-      if (globalAct.waiting > 0) parts.push(`${globalAct.waiting} ${globalAct.waiting === 1 ? "needs" : "need"} you`);
-      if (globalAct.errors > 0) parts.push(`${globalAct.errors} ${globalAct.errors === 1 ? "error" : "errors"}`);
-      activityChip = el("button", {
-        type: "button",
-        class: `rr-activity-chip ${globalAct.severity}`,
-        "data-rr-ctl": "activity-chip",
-        text: parts.join(" · "),
-        onClick: () => this._groupActivity("state"),
-      });
-    }
-
-    const hasPane = Boolean(this.focusedBlockId && this.connState === "connected");
-
-    setChildren(
-      this.toolbarEl,
-      el("button", {
-        type: "button",
-        class: `rr-icon-btn${this.settings.sidebarOpen ? " active" : ""}`,
-        "data-rr-ctl": "sidebar-toggle",
-        "aria-label": "Toggle sidebar",
-        "aria-expanded": String(this.settings.sidebarOpen),
-        title: "Toggle sidebar (Ctrl+Shift+B)",
-        onClick: () => this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen }),
-      }, icon("sidebar", 15)),
-      this.settings.openKeyboardManually && this.settings.keyBarMode === "never" ? el("button", {
-        type: "button", class: "rr-icon-btn", "aria-label": "Toggle keyboard", text: "⌨",
-        onMousedown: ev => ev.preventDefault(), onClick: () => this._toggleKeyboard(),
-      }) : null,
-      session ? el("button", {
-        type: "button", class: "rr-identity", text: resolveSessionLabel(session),
-        "data-rr-ctl": "session-switch", title: "Switch session (Ctrl+K)",
-        onClick: () => this._openSessionSwitcher(),
-      }) : null,
-      targetSelect,
-      trouble ? el("span", { class: `rr-conn-pill ${trouble[0]}`, role: "status", title: this.connDetail, text: trouble[1] }) : null,
-      showReconnect ? el("button", {
-        type: "button",
-        class: "rr-btn sm",
-        "data-rr-ctl": "reconnect-btn",
-        text: "Reconnect",
-        onClick: () => {
-          this.reconnectAttempt = 0;
-          this.connectTarget(this.selectedTargetId);
-        },
-      }) : null,
-      this.slots.items.length === 1 && this.pinned.size
-        ? el("nav", { class: "rr-pins", "aria-label": "Pinned tabs" }, ...this.pinButtons()) : null,
-      tabStrip,
-      el("span", { class: "rr-copy-status", hidden: true }),
-      el("div", { class: "rr-shared-controls" },
-        el("button", {
-          type: "button", class: "rr-icon-btn sm", "aria-label": "Pane actions", title: "Pane actions",
-          onClick: ev => {
-            const box = ev.currentTarget.getBoundingClientRect();
-            this._openPaneContextMenu(box.left, box.bottom, this.focusedBlockId);
-          },
-        }, icon("terminal", 14)),
-        el("button", {
-          type: "button", class: "rr-icon-btn sm", "aria-label": "Close pane", title: "Close pane",
-          onClick: () => this._requestCloseBlock(this.focusedBlockId, this._tabLabel(this._activeWindow(), Math.max(0, wins.findIndex(w => getWindowId(w) === this.activeWindowId)))),
-        }, icon("close", 12)),
-      ),
-      activityChip,
-      this.undoAvailable ? el("button", {
-        type: "button",
-        class: "rr-icon-btn",
-        "data-rr-ctl": "undo-close",
-        "aria-label": "Undo close",
-        title: "Undo close (Ctrl+Shift+U)",
-        onClick: () => this._undoClose(),
-      }, icon("undo", 14)) : null,
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn rr-hide-xs",
-        "data-rr-ctl": "split-right",
-        disabled: !hasPane,
-        "aria-label": "Split pane right",
-        title: "Split right (Ctrl+Shift+D)",
-        onClick: () => this._splitPane("right"),
-      }, icon("splitH", 14)),
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn rr-hide-xs",
-        "data-rr-ctl": "split-down",
-        disabled: !hasPane,
-        "aria-label": "Split pane down",
-        title: "Split down (Ctrl+Alt+D)",
-        onClick: () => this._splitPane("down"),
-      }, icon("splitV", 14)),
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn rr-hide-xs",
-        "data-rr-ctl": "find-btn",
-        disabled: !hasPane,
-        "aria-label": "Find in scrollback",
-        title: "Find in scrollback (Ctrl+Shift+F)",
-        onClick: () => this._openFindBar(),
-      }, icon("search", 14)),
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn",
-        "data-rr-ctl": "palette-btn",
-        "aria-label": "Command palette",
-        title: "Command Palette (Ctrl+Shift+P)",
-        onClick: () => this._openCommandPalette(),
-      }, icon("command", 14)),
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn",
-        "data-rr-ctl": "settings-btn",
-        "aria-label": "Settings",
-        title: "Settings (Ctrl+,)",
-        onClick: () => this._openSettings(),
-      }, icon("settings", 14)),
-      el("button", {
-        type: "button", class: "rr-icon-btn", "data-rr-ctl": "slot-menu",
-        "aria-label": "Workspace actions", title: "Workspace actions",
-        onClick: ev => this.slots.openMenu(this, ev.currentTarget),
-      }, icon("dots", 15)),
-    );
-    this.slots.renderPins();
-    this._updateCopyChip(this.panes.get(this.focusedBlockId));
-    this._revealTab();
-
-    if (prevFocus && !this.inlineRenameWindowId) {
-      let restore = null;
-      if (prevFocus.ctl) {
-        restore = this.toolbarEl.querySelector(`[data-rr-ctl="${CSS.escape(prevFocus.ctl)}"]`);
-      } else if (prevFocus.winId) {
-        const cls = prevFocus.isClose ? ".rr-tab-close" : ".rr-tab-main";
-        restore = this.toolbarEl.querySelector(`[data-window-id="${CSS.escape(prevFocus.winId)}"] ${cls}`);
-      }
-      if (restore && !restore.disabled) restore.focus({ preventScroll: true });
-    }
-  }
+  _renderToolbar(...args) { return chrome.renderToolbar(this, ...args); }
 
   _startInlineTabRename(windowId) {
     this.inlineRenameWindowId = windowId;
     this._renderToolbar();
   }
 
-  _groupActivity(sidebarTab) {
-    this._updateSettings({ sidebarOpen: true, sidebarTab });
-    this._restoreActivityRow();
-  }
+  _groupActivity(...args) { return chrome.groupActivity(this, ...args); }
 
-  _restoreActivityRow() {
-    const rows = [...this.sidebarBodyEl.querySelectorAll("button[data-window-id]")];
-    const selected = rows.find(row => row.dataset.windowId === this.sidebarSelection) ||
-      rows.find(row => row.classList.contains("active")) || rows[0];
-    selected?.focus({ preventScroll: true });
-    selected?.scrollIntoView({ block: "nearest" });
-  }
+  _restoreActivityRow(...args) { return chrome.restoreActivityRow(this, ...args); }
 
-  _renderSidebar() {
-    this.sidebarEl.hidden = !this.settings.sidebarOpen;
-    this.sidebarBackdropEl.hidden = !this.settings.sidebarOpen;
-    if (!this.settings.sidebarOpen) return;
+  _renderSidebar(...args) { return chrome.renderSidebar(this, ...args); }
 
-    const segs = el("div", { class: "rr-seg", role: "tablist", "aria-label": "Sidebar mode" },
-      el("button", {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(this.settings.sidebarTab === "sessions"),
-        class: `rr-seg-btn${this.settings.sidebarTab === "sessions" ? " active" : ""}`,
-        text: "By session",
-        onClick: () => this._groupActivity("sessions"),
-      }),
-      el("button", {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(this.settings.sidebarTab === "state"),
-        class: `rr-seg-btn${this.settings.sidebarTab === "state" ? " active" : ""}`,
-        text: "By priority",
-        onClick: () => this._groupActivity("state"),
-      }),
-    );
-
-    setChildren(
-      this.sidebarHeadEl,
-      segs,
-      el("button", {
-        type: "button",
-        class: "rr-icon-btn sm",
-        "data-rr-ctl": "new-session",
-        disabled: this.connState !== "connected",
-        "aria-label": "New session",
-        title: "New session (Ctrl+Alt+N)",
-        onClick: () => this._promptNewSession(),
-      }, icon("plus", 14)),
-    );
-
-    if (this.sidebarFilterInput.value !== this.sidebarFilter) {
-      this.sidebarFilterInput.value = this.sidebarFilter;
-    }
-    this._renderSidebarBody();
-  }
-
-  _renderSidebarBody() {
-    if (!this.sidebarBodyEl) return;
-    const restore = this.sidebarBodyEl.contains(document.activeElement) && document.activeElement.dataset.windowId;
-    const q = this.sidebarFilter.trim().toLowerCase();
-    const online = this.connState === "connected";
-    const host = el("div", { class: "rr-side-host" },
-      icon("server", 13), el("span", { class: "rr-sess-name", text: this.hostLabel() }),
-      el("span", { class: online ? "rr-muted-sm" : "rr-chip warn", text: online ? "Connected" : "Offline" }));
-    const show = nodes => {
-      setChildren(this.sidebarBodyEl, host, ...nodes);
-      if (restore) this._restoreActivityRow();
-    };
-
-    if (this.settings.sidebarTab === "state") {
-      const all = this._allWindowSummaries().filter((e) =>
-        !q || e.windowLabel.toLowerCase().includes(q) || e.sessionLabel.toLowerCase().includes(q),
-      );
-      const groups = [
-        ["waiting", "Needs you", "warn"],
-        ["error", "Error", "danger"],
-        ["paused", "Paused", "warn"],
-        ["working", "Running", "accent"],
-        ["done", "Done", "accent"],
-        ["idle", "Idle", "muted"],
-      ];
-      const nodes = [];
-      for (const [stKey, title, tone] of groups) {
-        const items = all.filter((e) => e.summary.state === stKey);
-        if (!items.length) continue;
-        nodes.push(el("div", { class: "rr-side-group-title" },
-          el("span", { text: title }),
-          el("span", { class: `rr-badge ${tone}`, text: String(items.length) }),
-        ));
-        for (const e of items) {
-          const isFocused = e.windowId === this.activeWindowId && e.sessionId === this.activeSessionId;
-          nodes.push(el("button", {
-            type: "button",
-            "data-window-id": e.windowId,
-            class: `rr-state-row${isFocused ? " active" : ""}`,
-            onClick: () => this._focusWindow(e.sessionId, e.windowId),
-            onContextmenu: (ev) => {
-              ev.preventDefault();
-              const view = this.views.get(e.sessionId);
-              const wins = getSessionWindows(view);
-              const wi = wins.findIndex((w) => getWindowId(w) === e.windowId);
-              if (wi >= 0) this._openTabContextMenu(ev.clientX, ev.clientY, e.sessionId, wins[wi], wi, wins);
-            },
-          },
-            el("div", { class: "rr-state-top" },
-              el("span", { class: "rr-state-name", text: e.windowLabel }),
-              e.summary.muted ? icon("bellOff", 11) : null,
-            ),
-            el("div", { class: "rr-state-sub", text: `${e.sessionLabel}${e.summary.detail ? ` · ${e.summary.detail}` : ""}` }),
-          ));
-        }
-      }
-      if (!nodes.length) {
-        nodes.push(el("div", { class: "rr-empty-note", text: "No active terminals" }));
-      }
-      show(nodes);
-      return;
-    }
-
-    const nodes = [];
-    for (let si = 0; si < this.sessions.length; si++) {
-      const sess = this.sessions[si];
-      const sid = getSessionId(sess);
-      const sLabel = resolveSessionLabel(sess, si);
-      const view = this.views.get(sid);
-      const wins = getSessionWindows(view);
-      const matchingWins = wins.filter((w, wi) => !q || sLabel.toLowerCase().includes(q) || this._tabLabel(w, wi).toLowerCase().includes(q));
-      if (q && !matchingWins.length && !sLabel.toLowerCase().includes(q)) continue;
-
-      const isActSess = sid === this.activeSessionId;
-      nodes.push(el("button", {
-        type: "button",
-        class: `rr-sess-row${isActSess ? " active" : ""}`,
-        "data-session-id": sid,
-        onDragover: ev => { if (this.draggedTab) ev.preventDefault(); },
-        onDrop: ev => {
-          ev.preventDefault();
-          const tab = this.draggedTab;
-          this.draggedTab = null;
-          if (tab && tab.sid !== sid) this._transferWindow(tab.sid, tab.wid, sid);
-        },
-        onClick: () => this._selectSession(sid),
-        onContextmenu: (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this._openSessionContextMenu(ev.clientX, ev.clientY, sess, si);
-        },
-      },
-        icon("server", 13),
-        el("span", { class: "rr-sess-name", text: sLabel }),
-        el("span", { class: "rr-sess-count", text: String(wins.length) }),
-      ));
-
-      for (let wi = 0; wi < wins.length; wi++) {
-        const w = wins[wi];
-        const wid = getWindowId(w);
-        const wLabel = this._tabLabel(w, wi);
-        if (q && !sLabel.toLowerCase().includes(q) && !wLabel.toLowerCase().includes(q)) continue;
-        const isActWin = isActSess && wid === this.activeWindowId;
-        const bids = collectWindowBlocks(w).map((b) => b.block_id).filter(Boolean);
-        const sum = this.activity.summarizeWindow(wid, bids);
-        nodes.push(el("button", {
-          type: "button",
-          class: `rr-side-tab${isActWin ? " active" : ""}`,
-          "data-window-id": wid,
-          onClick: () => this._focusWindow(sid, wid),
-          onContextmenu: (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            this._openTabContextMenu(ev.clientX, ev.clientY, sid, w, wi, wins);
-          },
-        },
-          icon("terminal", 12),
-          el("span", { class: "rr-side-tab-lbl", text: wLabel }),
-          sum.state === "waiting" ? el("span", { class: "rr-dot warn" }) : null,
-          sum.state === "error" ? el("span", { class: "rr-dot danger" }) : null,
-        ));
-      }
-    }
-    if (!nodes.length) {
-      nodes.push(el("div", {
-        class: "rr-empty-note",
-        text: this.connState === "connected" ? "No sessions yet — click + to create one" : "Not connected",
-      }));
-    }
-    show(nodes);
-  }
+  _renderSidebarBody(...args) { return chrome.renderSidebarBody(this, ...args); }
 
   _renderStage() {
     const win = this._activeWindow();
@@ -3437,10 +2934,7 @@ export class RexRuneWorkspace {
     pane.canvasUsed = true;
     pane.renderer = new Canvas2DTerminalRenderer(canvas, {
       theme: this._currentTheme(),
-      fontFamily: this.settings.fontFamily,
-      fontSize: this.settings.fontSize,
-      lineHeight: this.settings.lineHeight,
-      padding: this.settings.padding,
+      ...fontOptions(this.settings),
     });
     pane.dirty = true;
     if (pane.hydrating) {
@@ -3463,10 +2957,7 @@ export class RexRuneWorkspace {
     const theme = this._currentTheme();
     const opts = {
       theme,
-      fontFamily: this.settings.fontFamily,
-      fontSize: this.settings.fontSize,
-      lineHeight: this.settings.lineHeight,
-      padding: this.settings.padding,
+      ...fontOptions(this.settings),
     };
     if (this.settings.renderer !== "canvas2d") {
       try {
@@ -4590,18 +4081,15 @@ export class RexRuneWorkspace {
     }
   }
 
-  async _transferWindow(sessionId, windowId, targetSessionId) {
-    try {
-      await this._rpc(rexRpc.transferWindow(sessionId, windowId, targetSessionId));
-      await Promise.all([this._refreshSessionView(sessionId), this._refreshSessionView(targetSessionId)]);
-      if (this.pinned.has(windowId)) this.pinned.set(windowId, targetSessionId);
-      this.activeSessionId = targetSessionId;
-      this.activeWindowId = windowId;
-      this._renderAll();
-      this._syncSubscriptions();
-    } catch (err) {
-      this._toast(`Transfer tab failed: ${err.message}`, "warn");
-    }
+  _transferWindow(session, win, target) {
+    return transferTab(this, session, win, target);
+  }
+
+  _moveToSession(delta) {
+    const index = this.sessions.findIndex(session => getSessionId(session) === this.activeSessionId);
+    if (this.serverInfo.apiRevision < 22) return this._toast("Moving tabs needs Rex API 22 or later.", "warn");
+    if (index < 0 || !this.sessions[index + delta]) return this._toast("No adjacent session in this direction.");
+    return transferTab(this, this.activeSessionId, this.activeWindowId, getSessionId(this.sessions[index + delta]), false);
   }
 
   async _moveSession(sessionId, targetIdx) {
@@ -4624,23 +4112,21 @@ export class RexRuneWorkspace {
   }
 
   _requestCloseWindow(sessionId, windowId, label) {
-    const doClose = async () => {
+    const doClose = async (skipped = false) => {
       try {
-        await this._rpc(rexRpc.closeWindow(sessionId, windowId));
-        this.undoAvailable = true;
+        const seconds = await this.history.close(rexRpc.closeWindow(sessionId, windowId, {}), skipped);
         await this._refreshSessionView(sessionId);
         const wins = getSessionWindows(this.views.get(sessionId));
         if (this.activeWindowId === windowId) this.activeWindowId = getWindowId(wins[0]) || null;
         this._pruneOrphanPanes();
         this._renderAll();
         this._syncSubscriptions();
-        this._toast(`Closed tab "${label}" (Ctrl+Shift+U to undo)`, "info");
+        this._toast(`Closed tab "${label}" ${seconds ? "(Ctrl+Shift+U to undo)" : ""}`, "info");
       } catch (err) {
         this._toast(`Close tab failed: ${err.message}`, "crit");
       }
     };
-    if (!this.settings.confirmClose) { doClose(); return; }
-    this.modals.openConfirm({
+    this.history.request(sessionId, blocksFor(getSessionWindows(this.views.get(sessionId)).filter(win => getWindowId(win) === windowId)), {
       title: `Close tab "${label}"?`,
       message: "Programs running inside this tab will be terminated on the Rex server.",
       cancelLabel: "Keep running",
@@ -4653,20 +4139,27 @@ export class RexRuneWorkspace {
   _requestCloseOtherWindows(sessionId, keepWindowId, keepLabel) {
     const others = getSessionWindows(this.views.get(sessionId)).filter((w) => getWindowId(w) !== keepWindowId);
     if (!others.length) return;
-    const doClose = async () => {
+    const doClose = async (skipped = false) => {
+      const gen = this.connGen;
+      let closed = 0;
       for (const w of others) {
-        await this._rpc(rexRpc.closeWindow(sessionId, getWindowId(w))).catch(() => {});
+        try {
+          await this.history.close(rexRpc.closeWindow(sessionId, getWindowId(w), {}), skipped);
+          closed++;
+        } catch {
+          if (gen !== this.connGen || this.slotClosed) return;
+          this._toast("Could not close all tabs", "warn");
+          break;
+        }
       }
-      this.undoAvailable = true;
       await this._refreshSessionView(sessionId);
       this.activeWindowId = keepWindowId;
       this._pruneOrphanPanes();
       this._renderAll();
       this._syncSubscriptions();
-      this._toast(`Closed ${others.length} other ${others.length === 1 ? "tab" : "tabs"}`, "info");
+      this._toast(`Closed ${closed} other ${closed === 1 ? "tab" : "tabs"}`, "info");
     };
-    if (!this.settings.confirmClose) { doClose(); return; }
-    this.modals.openConfirm({
+    this.history.request(sessionId, blocksFor(others), {
       title: `Close ${others.length} other ${others.length === 1 ? "tab" : "tabs"}?`,
       message: `All tabs in this session except "${keepLabel}" will be closed and their processes terminated.`,
       cancelLabel: "Keep running",
@@ -4684,8 +4177,7 @@ export class RexRuneWorkspace {
       confirmLabel: "Destroy session",
       onConfirm: async () => {
         try {
-          await this._rpc(rexRpc.destroySession(sessionId));
-          this.undoAvailable = true;
+          await this.history.close(rexRpc.destroySession(sessionId, {}));
           await this._bootstrapSessions();
         } catch (err) {
           this._toast(`Destroy session failed: ${err.message}`, "crit");
@@ -4776,10 +4268,9 @@ export class RexRuneWorkspace {
   }
 
   _requestCloseBlock(blockId, label) {
-    const doClose = async () => {
+    const doClose = async (skipped = false) => {
       try {
-        await this._rpc(rexRpc.closeBlock(this.activeSessionId, blockId));
-        this.undoAvailable = true;
+        await this.history.close(rexRpc.closeBlock(this.activeSessionId, blockId, {}), skipped);
         this.localFloating.delete(blockId);
         this._disposePane(blockId);
         await this._refreshSessionView(this.activeSessionId);
@@ -4790,8 +4281,7 @@ export class RexRuneWorkspace {
         this._toast(`Close pane failed: ${err.message}`, "crit");
       }
     };
-    if (!this.settings.confirmClose) { doClose(); return; }
-    this.modals.openConfirm({
+    this.history.request(this.activeSessionId, [blockId], {
       title: `Close pane "${label}"?`,
       message: "Closing this pane terminates the process running inside it.",
       cancelLabel: "Keep running",
@@ -4803,10 +4293,15 @@ export class RexRuneWorkspace {
 
   async _undoClose() {
     try {
+      if (this.serverInfo.apiRevision < 20) return;
+      const gen = this.connGen;
       const res = await this._rpc(rexRpc.undoClose());
+      if (this.slotClosed || gen !== this.connGen) return;
+      this.history.until.pop();
+      this.history.refresh();
       if (res?.restored === false) {
         this._toast("Nothing left to undo", "info");
-        this.undoAvailable = false;
+        this.history.reset();
         this._renderChrome();
         return;
       }
@@ -5041,6 +4536,10 @@ export class RexRuneWorkspace {
       if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
     }
+    if (this.config.pending) {
+      this._toast("Wait for the Rex action to finish before pasting.", "warn");
+      return;
+    }
     const { text, stripped } = sanitizePasteText(rawText);
     if (!text) {
       if (stripped) this._toast("Blocked paste containing only unsafe control characters", "warn");
@@ -5104,6 +4603,8 @@ export class RexRuneWorkspace {
 
   _sendPtyInput(blockId, data, { follow = true } = {}) {
     if (!this.transport || !data) return false;
+    if (this.config.buffer(blockId, data, follow)) return true;
+    this.cursorClock.reset();
     const pane = this.panes.get(blockId);
     // Refuse sending keyboard input to unmounted/minimized/copy-mode panes (P1-07)!
     if (!pane || !pane.mounted || this._isCopyMode(pane)) return false;
@@ -5149,9 +4650,9 @@ export class RexRuneWorkspace {
     return false;
   }
 
-  _writeClipboard(text) {
+  async _writeClipboard(text) {
     if (this.active && this.windowFocused && this.slots.selected === this && document.hasFocus() && !document.hidden) {
-      navigator.clipboard?.writeText(text).catch(() => {});
+      try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
     }
   }
 
@@ -5164,11 +4665,16 @@ export class RexRuneWorkspace {
     const activeLabel = sanitizeDisplayText(activeMeta?.label, "shell");
 
     const items = [
+      ...this.config.commands(),
       { category: "Session", label: "New Session", shortcut: "ctrl+alt+n", action: () => this._promptNewSession() },
       { category: "Tab", label: "New Tab", shortcut: "ctrl+alt+t", action: () => this._newWindow(this.activeSessionId) },
       { category: "Tab", label: "Rename Active Tab", shortcut: "ctrl+shift+f2", action: () => {
         if (this.activeWindowId) this._startInlineTabRename(this.activeWindowId);
       } },
+      { category: "Tab", label: "Move tab to previous session",
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? "Requires Rex API 22 or later" : "", action: () => this._moveToSession(-1) },
+      { category: "Tab", label: "Move tab to next session",
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? "Requires Rex API 22 or later" : "", action: () => this._moveToSession(1) },
       { category: "Tab", label: "Undo Close", shortcut: "ctrl+shift+u", action: () => this._undoClose() },
       { category: "Pane", label: "Split Pane Right", shortcut: "ctrl+shift+d", action: () => this._splitPane("right") },
       { category: "Pane", label: "Split Pane Down", shortcut: "ctrl+alt+d", action: () => this._splitPane("down") },
@@ -5245,6 +4751,7 @@ export class RexRuneWorkspace {
       getCustomThemes: () => this.settings.customThemes || [],
       serverInfo: this.serverInfo,
       manifestUrl: this.options.manifestUrl,
+      config: this.config,
       onUpdate: (patch) => this._updateSettings(patch),
       onAddCustomTheme: (theme) => {
         const list = [...(this.settings.customThemes || []), theme];
@@ -5273,8 +4780,15 @@ export class RexRuneWorkspace {
       return;
     }
 
+    const configured = this.options.configTargets && this._inputContext() && this.config.key(ev);
+    if (configured === true) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._scheduleChromeRender();
+      return;
+    }
     // Ctrl+1..9 direct tab switch.
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && /^[1-9]$/.test(ev.key)) {
+    if (configured !== false && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && /^[1-9]$/.test(ev.key)) {
       const wins = getSessionWindows(this._activeView());
       const idx = Number(ev.key) - 1;
       if (wins[idx]) {
@@ -5284,7 +4798,7 @@ export class RexRuneWorkspace {
       }
     }
 
-    const action = matchShortcut(ev, this.settings.shortcuts);
+    const action = configured !== false && matchShortcut(ev, this.settings.shortcuts);
     if (action) {
       if (action === "pane.copy") {
         // Always consume Ctrl+Shift+C so an empty selection NEVER falls through as ^C (SIGINT)!
@@ -5335,6 +4849,8 @@ export class RexRuneWorkspace {
       case "client.tab.next":
         if (curIdx >= 0 && curIdx + 1 < wins.length) this._focusWindow(this.activeSessionId, getWindowId(wins[curIdx + 1]));
         break;
+      case "client.tab.move_to_previous_session": this._moveToSession(-1); break;
+      case "client.tab.move_to_next_session": this._moveToSession(1); break;
       case "client.tab.move_left":
         if (curIdx > 0) this._moveWindow(this.activeSessionId, getWindowId(wins[curIdx]), curIdx - 1);
         break;
@@ -5564,6 +5080,8 @@ export class RexRuneWorkspace {
   }
 
   _disposeSlot() {
+    this.history.reset();
+    this.config.reset();
     this.slotClosed = true;
     this._closeSlotModals();
     this.connGen++;

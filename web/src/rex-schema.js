@@ -185,9 +185,9 @@ export const rexRpc = Object.freeze({
     if (clean) payload.label = clean;
     return { method: "session.create", payload };
   },
-  destroySession: (sessionId) => ({
+  destroySession: (sessionId, undo = { undoable: true }) => ({
     method: "session.destroy",
-    payload: { session_id: sessionId, undoable: true },
+    payload: { session_id: sessionId, ...undo },
   }),
   setSessionLabel: (sessionId, label) => ({
     method: "session.set_label",
@@ -207,9 +207,9 @@ export const rexRpc = Object.freeze({
       focus: true,
     },
   }),
-  closeWindow: (sessionId, windowId) => ({
+  closeWindow: (sessionId, windowId, undo = { undoable: true }) => ({
     method: "session.close_window",
-    payload: { session_id: sessionId, window_id: windowId, undoable: true },
+    payload: { session_id: sessionId, window_id: windowId, ...undo },
   }),
   focusWindow: (sessionId, windowId) => ({
     method: "session.focus_window",
@@ -224,12 +224,12 @@ export const rexRpc = Object.freeze({
     if (beforeWindowId) payload.before_window_id = beforeWindowId;
     return { method: "session.move_window", payload };
   },
-  transferWindow: (sessionId, windowId, toSessionId, beforeWindowId = null) => {
+  transferWindow: (sessionId, windowId, toSessionId, beforeWindowId = null, focus = true) => {
     const payload = {
       session_id: sessionId,
       window_id: windowId,
       to_session_id: toSessionId,
-      focus: true,
+      ...(focus ? { focus: true } : {}),
     };
     if (beforeWindowId) payload.before_window_id = beforeWindowId;
     return { method: "session.transfer_window", payload };
@@ -295,9 +295,9 @@ export const rexRpc = Object.freeze({
     method: "session.own_block",
     payload: { session_id: sessionId, block_ids: blockIds, mode },
   }),
-  closeBlock: (sessionId, blockId) => ({
+  closeBlock: (sessionId, blockId, undo = { undoable: true }) => ({
     method: "block.close",
-    payload: { session_id: sessionId, block_id: blockId, undoable: true },
+    payload: { session_id: sessionId, block_id: blockId, ...undo },
   }),
   undoClose: () => ({ method: "client.undo_close", payload: {} }),
   serverVersion: () => ({ method: "server.version", payload: {} }),

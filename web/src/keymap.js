@@ -12,6 +12,8 @@ export const DEFAULT_SHORTCUTS = [
   { id: "client.tab.next", label: "Next Tab", category: "Sessions & Tabs", keys: "ctrl+pagedown" },
   { id: "client.tab.move_left", label: "Move Tab Left", category: "Sessions & Tabs", keys: "ctrl+shift+pageup" },
   { id: "client.tab.move_right", label: "Move Tab Right", category: "Sessions & Tabs", keys: "ctrl+shift+pagedown" },
+  { id: "client.tab.move_to_previous_session", label: "Move tab to previous session", category: "Sessions & Tabs", keys: "" },
+  { id: "client.tab.move_to_next_session", label: "Move tab to next session", category: "Sessions & Tabs", keys: "" },
   { id: "client.undo_close", label: "Undo Close Tab / Session", category: "Sessions & Tabs", keys: "ctrl+shift+u" },
   { id: "pane.split_right", label: "Split Pane Right", category: "Panes", keys: "ctrl+shift+d" },
   { id: "pane.split_down", label: "Split Pane Down", category: "Panes", keys: "ctrl+alt+d" },

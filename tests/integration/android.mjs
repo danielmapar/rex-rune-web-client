@@ -79,7 +79,28 @@ try {
   assert.deepEqual(switched.open, [true, false]);
   assert.ok(switched.ime);
   assert.equal(switched.bars, 1);
-  console.log("PASS Android Chrome", browser.version(), { before, after, switched });
+  await page.locator(".rr-pane-canvas").first().waitFor();
+  await page.waitForTimeout(1000);
+  const timing = await page.evaluate(async () => {
+    const slot = window.__rexRuneApp.slots.selected;
+    const pane = slot.panes.get(slot.focusedBlockId);
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const times = [];
+    const bytes = new TextEncoder().encode("状態 正常 1234\r\n".repeat(8));
+    for (let i = 0; i < 110; i++) {
+      await frame();
+      const start = performance.now();
+      slot._handlePtyOutput(pane.blockId, bytes);
+      slot.renderFrame();
+      if (pane.dirty || !pane.mounted) throw new Error("Incomplete mobile frame");
+      if (i >= 10) times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    return { engine: pane.renderer.gl ? "WebGL2" : "Canvas2D", cols: pane.cols, rows: pane.rows,
+      frames: times.length, submitP50Ms: times[49], submitP99Ms: times[98] };
+  });
+  assert.equal(timing.frames, 100);
+  console.log("PASS Android Chrome", browser.version(), { before, after, switched, timing });
 } finally {
   await page?.close();
   await browser.close();

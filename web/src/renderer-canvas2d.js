@@ -1,3 +1,4 @@
+import { fontSpec } from "./appearance.js";
 // High-DPI 2-Pass Run-Batched Canvas2D fallback renderer with full visual parity:
 // - Pass 1 paints all cell backgrounds (including wide CJK/emoji trailing cells) so wide glyphs are never clipped
 // - Pass 2 batches contiguous narrow monospace runs sharing (fg, style, dim) into single fillText calls for low p99 latency
@@ -24,6 +25,9 @@ export class Canvas2DTerminalRenderer {
       throw new Error("Canvas2D context unavailable");
     }
     this.fontFamily = opts.fontFamily || "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace";
+    this.weight = opts.weight ?? 400;
+    this.bold = opts.bold ?? 700;
+    this.italic = opts.italic ?? false;
     this.fontSize = opts.fontSize || 13.5;
     this.lineHeight = opts.lineHeight || 1.25;
     this.paddingPx = opts.padding ?? 8;
@@ -40,12 +44,11 @@ export class Canvas2DTerminalRenderer {
 
   _measure() {
     // At most 160 box/block glyphs per style. Re-measure on font or DPI changes.
+    this._atlas = null;
     this._boxAdvances = Array.from({ length: 4 }, () => new Int8Array(160));
     this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     for (let s = 0; s < 4; s++) {
-      const bold = (s & 1) ? "700 " : "400 ";
-      const italic = (s & 2) ? "italic " : "";
-      this._fonts[s] = `${italic}${bold}${this.fontSize}px ${this.fontFamily}`;
+      this._fonts[s] = fontSpec(this, s);
     }
     this.ctx.font = this._fonts[0];
     // Preserve exact fractional monospace advance (never Math.ceil!) so run-batched fillText stays pixel-locked to cell grid.
@@ -64,12 +67,17 @@ export class Canvas2DTerminalRenderer {
     }
   }
 
-  setFont({ fontFamily, fontSize, lineHeight, padding } = {}) {
+  setFont({ fontFamily, fontSize, lineHeight, padding,
+    weight = this.weight, bold = this.bold, italic = this.italic } = {}) {
+    const styleChanged = this.weight !== weight || this.bold !== bold || this.italic !== italic;
+    this.weight = weight;
+    this.bold = bold;
+    this.italic = italic;
     const nextFamily = fontFamily || this.fontFamily;
     const nextSize = fontSize || this.fontSize;
     const nextLH = lineHeight || this.lineHeight;
     const nextPad = typeof padding === "number" ? padding : this.paddingPx;
-    if (nextFamily === this.fontFamily && nextSize === this.fontSize && nextLH === this.lineHeight && nextPad === this.paddingPx) {
+    if (!styleChanged && nextFamily === this.fontFamily && nextSize === this.fontSize && nextLH === this.lineHeight && nextPad === this.paddingPx) {
       return false;
     }
     this.fontFamily = nextFamily;
@@ -149,9 +157,111 @@ export class Canvas2DTerminalRenderer {
     return { row, col };
   }
 
-  render(wasm, handle, { focused = true, force = false } = {}) {
-    const updated = wasm.prepareRender(handle);
+  // Reuse shaped fallback glyphs at device resolution. Bound both the
+  // backing surface and the number of entries even with arbitrary RGB text.
+  _drawWide(text, style, fg, x, y) {
+    const d = this.dpr;
+    const w = Math.ceil(this.cellCssW * 16 * d) + 4;
+    const h = Math.ceil(this.cellCssH * d) + 4;
+    if (w * h > 16384 || w > 512) {
+      for (const glyph of text) {
+        this.ctx.fillText(glyph, x, y + this.cellCssH * 0.52);
+        x += this.cellCssW * 2;
+      }
+      return;
+    }
+    if (!this._atlas) {
+      const sheet = document.createElement("canvas");
+      sheet.width = w * 8;
+      sheet.height = h * 8;
+      const ink = sheet.getContext("2d");
+      ink.textBaseline = "middle";
+      this._atlas = { sheet, ink, entries: new Map(), next: 0 };
+    }
+    const { sheet, ink, entries } = this._atlas;
+    const key = style + ":" + fg + ":" + text;
+    let tile = entries.get(key);
+    if (!tile) {
+      if (entries.size === 64) entries.delete(entries.keys().next().value);
+      const index = this._atlas.next++ % 64;
+      tile = { x: index % 8 * w, y: Math.floor(index / 8) * h };
+      entries.set(key, tile);
+      ink.save();
+      ink.beginPath();
+      ink.rect(tile.x, tile.y, w, h);
+      ink.clip();
+      ink.clearRect(tile.x, tile.y, w, h);
+      ink.translate(tile.x + 2, tile.y + 2);
+      ink.scale(d, d);
+      ink.fillStyle = fg;
+      ink.font = this._fonts[style];
+      let col = 0;
+      for (const glyph of text) {
+        ink.fillText(glyph, col * this.cellCssW, this.cellCssH * 0.52);
+        col += 2;
+      }
+      tile.width = Math.ceil(col * this.cellCssW * d) + 4;
+      ink.restore();
+    }
+    this.ctx.drawImage(sheet, tile.x, tile.y, tile.width, h,
+      (Math.round(x * d) - 2) / d, (Math.round(y * d) - 2) / d, tile.width / d, h / d);
+  }
+
+  // Retain unchanged columns on the canvas. Merge neighboring edits so a
+  // progress bar costs one clip, even when it changes on every row. Full
+  // invalidation remains mandatory on resize, pan, theme or font changes.
+  _damage(cells, cm, repaint) {
+    if (this.panX || this.panY || cells.length > 262144) {
+      this._previous = null;
+      return null;
+    }
+    const old = this._previous;
+    const cursor = this._cursorCol;
+    this._cursorCol = cm.x;
+    if (!old || old.length !== cells.length) {
+      this._previous = cells.slice();
+      return null;
+    }
+    if (repaint) {
+      old.set(cells);
+      return null;
+    }
+    const dirty = new Uint8Array(this.cols);
+    dirty[cursor] = dirty[cm.x] = 1;
+    for (let i = 0; i < cells.length; i += 4) {
+      if (cells[i] !== old[i] || cells[i + 1] !== old[i + 1] || cells[i + 2] !== old[i + 2]) {
+        dirty[(i >> 2) % this.cols] = 1;
+      }
+    }
+    old.set(cells);
+    const bands = [];
+    let end = -20;
+    for (let c = 0; c < dirty.length; c++) {
+      if (!dirty[c]) continue;
+      if (c > end + 10) bands.push([Math.max(0, c - 2), 0]);
+      end = c;
+      bands.at(-1)[1] = Math.min(c + 3, this.cols);
+    }
+    if (bands.length > 6 || bands.reduce((n, b) => n + b[1] - b[0], 0) > this.cols * 0.8) return null;
+    const ctx = this.ctx;
+    const edge = col => Math.round((this.paddingPx + col * this.cellCssW) * this.dpr) / this.dpr;
+    const draw = new Uint8Array(this.cols);
+    ctx.beginPath();
+    for (const [from, to] of bands) {
+      const left = from ? edge(from) : 0;
+      const right = to === this.cols ? this.canvas.width / this.dpr : edge(to);
+      ctx.rect(left, 0, right - left, this.canvas.height / this.dpr);
+      // Include overhanging glyphs on either side but clip at device pixels.
+      draw.fill(1, Math.max(0, from - 3), to + 3);
+    }
+    ctx.clip();
+    return draw;
+  }
+
+  render(wasm, handle, { focused = true, force = false, cursorOff = false, shape = 0, prepared = false } = {}) {
+    const updated = prepared || wasm.prepareRender(handle);
     if (!updated && !force && !this._needsRepaint) return false;
+    const repaint = this._needsRepaint || !updated;
     this._needsRepaint = false;
 
     const cells = wasm.cellsView(handle);
@@ -165,9 +275,10 @@ export class Canvas2DTerminalRenderer {
 
     const viewW = this.canvas.width / this.dpr;
     const viewH = this.canvas.height / this.dpr;
+    ctx.save();
+    const draw = this._damage(cells, cm, repaint);
     ctx.fillStyle = defBg;
     ctx.fillRect(0, 0, viewW, viewH);
-    ctx.save();
     if (this.panX || this.panY) {
       const tx = Math.round(this.panX * this.dpr) / this.dpr;
       const ty = Math.round(this.panY * this.dpr) / this.dpr;
@@ -239,6 +350,7 @@ export class Canvas2DTerminalRenderer {
       };
 
       for (let c = 0; c < rowCols; c++) {
+        if (draw && !draw[c]) { if (runStart >= 0) flushRun(); continue; }
         const off = (rowBase + c) * 4;
         const cpFlags = cells[off];
         const cp = cpFlags & 0x1fffff;
@@ -305,7 +417,19 @@ export class Canvas2DTerminalRenderer {
           if (curFontStyle !== style) { ctx.font = this._fonts[style]; curFontStyle = style; }
           if (curFillStyle !== fg) { ctx.fillStyle = fg; curFillStyle = fg; }
           const x = pad + c * cw;
-          if (cp > 32) ctx.fillText(String.fromCodePoint(cp), x, y + ch * 0.52);
+          if (isWide && cp > 32 && !ul && !strike) {
+            let text = String.fromCodePoint(cp);
+            const end = Math.min(rowCols, c + 16);
+            while (c + 2 < end) {
+              const next = (rowBase + c + 2) * 4;
+              if (cells[next] >>> 21 !== flags || cells[next + 1] !== cells[off + 1] ||
+                  cells[next + 2] !== cells[off + 2] || (cells[next] & 0x1fffff) <= 32) break;
+              text += String.fromCodePoint(cells[next] & 0x1fffff);
+              c += 2;
+            }
+            this._drawWide(text, style, fg, x, y);
+          }
+          else if (cp > 32) ctx.fillText(String.fromCodePoint(cp), x, y + ch * 0.52);
           const spanW = isWide ? cw * 2 : cw;
           if (ul) ctx.fillRect(x, y + ch - 2, spanW, 1.2);
           if (strike) ctx.fillRect(x, y + ch * 0.52, spanW, 1.2);
@@ -317,11 +441,11 @@ export class Canvas2DTerminalRenderer {
     if (curAlpha !== 1) ctx.globalAlpha = 1;
 
     const inViewport = cm.y < this.rows && cm.x < this.cols;
-    const cursorVis = inViewport && (cm.copyModeActive || ((cm.modes & MODE_CURSOR_VISIBLE) !== 0 && wasm.viewportOffset(handle) === 0));
+    const cursorVis = !cursorOff && inViewport && (cm.copyModeActive || ((cm.modes & MODE_CURSOR_VISIBLE) !== 0 && wasm.viewportOffset(handle) === 0));
     if (cursorVis) {
       const cx = pad + cm.x * cw;
       const cy = pad + cm.y * ch;
-      const style = cm.copyModeActive ? 4 : (focused ? (cm.cursorStyle || 1) : 5);
+      const style = cm.copyModeActive ? 4 : (focused ? (shape || cm.cursorStyle || 1) : 5);
       ctx.fillStyle = cursor || accent;
       ctx.strokeStyle = cursor || accent;
       if (style === 1 || style === 4) {
@@ -343,6 +467,8 @@ export class Canvas2DTerminalRenderer {
   finish() {}
 
   dispose() {
+    this._atlas = null;
+    this._previous = null;
     this.ctx = null;
   }
 }

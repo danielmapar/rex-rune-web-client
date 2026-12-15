@@ -170,8 +170,10 @@ try {
   }
 
   // Include actual browser layout, independent WASM instances and output routing.
-  const slotTimes = [];
-  for (let trial = 0; trial < TRIALS; trial++) {
+  const slotTimes = [], priorSlots = [];
+  const compareSlots = baselineRoot && fs.existsSync(path.join(baselineRoot, "web/src/ui/slots.js"));
+  async function slotTrial(root, times) {
+    buildRoot = root;
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     try {
       const page = await ctx.newPage();
@@ -185,7 +187,7 @@ try {
         for (const target of ["builder-01", "workstation", "builder-01"]) app.slots.add(app, target);
       });
       await page.waitForFunction(() => document.querySelectorAll(".rr-slot .rr-pane-canvas").length === 4);
-      slotTimes.push(await page.evaluate(async () => {
+      times.push(await page.evaluate(async () => {
         const slots = window.__rexRuneApp.slots.items;
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const send = () => {
@@ -206,7 +208,13 @@ try {
       }));
     } finally {
       await ctx.close();
+      buildRoot = ROOT;
     }
+  }
+  for (let trial = 0; trial < TRIALS; trial++) {
+    if (compareSlots && trial % 2 === 0) await slotTrial(baselineRoot, priorSlots);
+    await slotTrial(ROOT, slotTimes);
+    if (compareSlots && trial % 2 !== 0) await slotTrial(baselineRoot, priorSlots);
   }
   const fCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const fPage = await fCtx.newPage();
@@ -233,11 +241,13 @@ try {
     "rex-rune-wasm engine (WebGL2: WASM + Bridge + WebGL2)": gzipSizeKiB([
       "target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm",
       "web/src/wasm-bridge.js",
+      "web/src/appearance.js",
       "web/src/renderer-webgl2.js",
     ]),
     "rex-rune-wasm engine (Canvas2D fallback dependency set)": gzipSizeKiB([
       "target/wasm32-unknown-unknown/release/rex_rune_wasm.wasm",
       "web/src/wasm-bridge.js",
+      "web/src/appearance.js",
       "web/src/renderer-webgl2.js",
       "web/src/renderer-canvas2d.js",
     ]),
@@ -282,9 +292,11 @@ try {
     environment: (hardware ? "Headless Chrome" : "Headless Chromium") + " (" + renderer + ")",
     methodology: "1 fresh Chromium BrowserContext per engine per trial, warmup + strict " + TRIALS + "-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px readPixels reported separately)",
     browser: browser.version(),
-    ...(baselineRoot ? { comparison } : {}),
+    ...(baselineRoot ? { comparison, baselineVersion: JSON.parse(fs.readFileSync(path.join(baselineRoot, "package.json"))).version } : {}),
+    version: JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"))).version,
     bundleSizesKiB,
     workspace: { slots: 4, renderer: "canvas2d", bursts: 100, linesPerBurstPerSlot: 80, trials: TRIALS,
+      ...(compareSlots ? { baselineMedianMs: strictMedian(priorSlots, "slots.baseline"), baselineSamplesMs: priorSlots, currentSamplesMs: slotTimes } : {}),
       outputThroughNextFrameMs: +strictMedian(slotTimes, "slots.outputThroughNextFrameMs").toFixed(2) },
     results,
     fuzzy,

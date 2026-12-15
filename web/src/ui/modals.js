@@ -1,3 +1,4 @@
+import { terminalAppearance, interfaceSettings } from "./appearance.js";
 // Accessible Modal Suite: Settings (Interface / Terminal / Shortcuts / Notifications / About),
 // Listening Ports, Program Resume, Remote Directory Browser, Rename, Paste Confirm, and Close Confirm.
 
@@ -11,53 +12,6 @@ import { containsControlChars, sanitizeDisplayText, shellQuoteArg } from "../pro
 const FOCUSABLE_SEL = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 let nextFieldId = 1;
-
-// Query Local Font Access only after an explicit gesture. Keep the list
-// inside this picker. Only the selected font becomes a saved preference.
-function fontPicker(id, current, onUpdate) {
-  const families = [
-    ["Default", "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace"],
-    ["System monospace", "ui-monospace, monospace"],
-    ...["JetBrains Mono", "Fira Code", "Cascadia Code", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New"]
-      .map(name => [name, name + ", monospace"]),
-  ];
-  if (current && !families.some(([, value]) => value === current)) {
-    let label = current;
-    if (typeof current === "string" && current.endsWith('", monospace')) {
-      try { label = JSON.parse(current.slice(0, -", monospace".length)); } catch { /* custom fallback */ }
-    }
-    families.push([label, current]);
-  }
-  const picker = el("select", {
-    id, class: "rr-select", "aria-label": "Terminal font family",
-    onChange: ev => onUpdate({ fontFamily: ev.target.value }),
-  }, ...families.map(([text, value]) => el("option", { text, value, selected: current === value })));
-  if (typeof window.queryLocalFonts !== "function") return picker;
-  const load = el("button", {
-    type: "button", class: "rr-btn sm", text: "Show installed fonts",
-    onClick: async () => {
-      load.disabled = true;
-      try {
-        const fonts = await window.queryLocalFonts();
-        if (!picker.isConnected) return;
-        const known = new Set(Array.from(picker.options, option => option.text));
-        const values = new Set(Array.from(picker.options, option => option.value));
-        const names = new Set(fonts.map(font => font.family));
-        for (const text of [...names].sort()) {
-          if (known.has(text) || typeof text !== "string" || !text || text.length > 128 || containsControlChars(text)) continue;
-          const value = JSON.stringify(text) + ", monospace";
-          if (!values.has(value)) picker.append(el("option", { text, value }));
-        }
-        load.hidden = true;
-        picker.focus();
-      } catch {
-        load.disabled = false;
-        load.textContent = "Retry installed fonts";
-      }
-    },
-  });
-  return el("div", { class: "rr-font-picker" }, picker, load);
-}
 
 export class ModalController {
   constructor(rootContainer, onOpen) {
@@ -317,6 +271,9 @@ export class ModalController {
           const displayCwd = sanitizeDisplayText(rec.cwd || "");
           // Rex 1.0.1 rev-31 omits `trusted` on untrusted records; anything other than `trusted === true` is untrusted!
           const isUntrusted = rec.trusted !== true;
+          const reason = rec.untrusted_reason === "program_not_found" ? "Rex could not find the program" :
+            rec.untrusted_reason === "program_in_dir" ? "Rex found only a different file in the working directory" :
+            sanitizeDisplayText(rec.untrusted_reason || "");
           return el("div", { class: "rr-list-row" },
             el("div", { class: "rr-list-main" },
               el("div", { class: "rr-row-gap" },
@@ -324,8 +281,8 @@ export class ModalController {
                 isUntrusted
                   ? el("span", {
                       class: "rr-badge untrusted",
-                      title: sanitizeDisplayText(rec.untrusted_reason || "Untrusted resume record"),
-                      text: `Untrusted${rec.untrusted_reason ? ` (${sanitizeDisplayText(rec.untrusted_reason)})` : ""}`,
+                      title: reason || "Untrusted resume record",
+                      text: `Untrusted${reason ? ` (${reason})` : ""}`,
                     })
                   : null,
                 unsafeChars ? el("span", { class: "rr-badge danger", text: "Blocked (control chars)" }) : null,
@@ -495,7 +452,7 @@ export class ModalController {
     load(currentPath);
   }
 
-  openSettings({ getSettings, settings, serverInfo, manifestUrl, getCustomThemes, customThemes, onUpdate, onAddCustomTheme, onClose }) {
+  openSettings({ getSettings, settings, serverInfo, manifestUrl, config, getCustomThemes, customThemes, onUpdate, onAddCustomTheme, onClose }) {
     const readSettings = typeof getSettings === "function" ? getSettings : () => settings;
     const readCustomThemes = typeof getCustomThemes === "function" ? getCustomThemes : () => (customThemes || []);
     let tab = "interface";
@@ -620,6 +577,7 @@ export class ModalController {
           this._settingRow("Active Pane Outline", "Highlight the pane receiving keyboard input",
             this._checkbox(outlineId, "Active pane outline", s.activePaneOutline !== false, v => onUpdate({ activePaneOutline: v })), outlineId),
           this._settingRow("Show Tab Numbers", "Display 1..9 shortcut badges on tabs", this._checkbox(tabNumId, "Show tab numbers", s.showTabNumbers, (v) => onUpdate({ showTabNumbers: v })), tabNumId),
+          ...interfaceSettings(this, confirmCloseId, s, onUpdate, serverInfo?.apiRevision),
           this._settingRow("Confirm Close", "Ask before closing panes/tabs (defaults to Keep running)", this._checkbox(confirmCloseId, "Confirm close", s.confirmClose, (v) => onUpdate({ confirmClose: v })), confirmCloseId),
           this._settingRow("UI Zoom", zoomDesc, zoomRange, zoomId),
           el("div", { class: "rr-setting-block" },
@@ -661,8 +619,7 @@ export class ModalController {
             el("option", { value: "webgl2", selected: s.renderer === "webgl2", text: "Rust WASM + WebGL2 Instanced (Fastest)" }),
             el("option", { value: "canvas2d", selected: s.renderer === "canvas2d", text: "Rust WASM + Canvas2D Fallback" }),
           ), rendId),
-          this._settingRow("Font Family", "Uses local fonts with a monospace fallback",
-            fontPicker(familyId, s.fontFamily, onUpdate), familyId),
+          ...terminalAppearance(this, familyId, s, onUpdate),
           this._settingRow("Font Size", fontDesc, el("input", {
             id: fontId,
             type: "range",
@@ -746,7 +703,22 @@ export class ModalController {
             btn,
           );
         });
-        setChildren(bodyHost,
+        const sources = config.sources();
+        const sharingId = "rr-share-" + nextFieldId++;
+        const sharing = config.slot.options.localTargetId ? this._settingRow("Use this computer’s Rex config in every session",
+          "Local bindings take priority when connected.", this._checkbox(sharingId, "Use this computer’s Rex config in every session",
+            s.shareConfig !== false, shareConfig => { onUpdate({ shareConfig }); renderTab(); }), sharingId) : null;
+        const files = sources.map(c => {
+          const remote = c !== config;
+          const skipped = remote && c.value.bindings.some(b => b.action === "client.key.forward");
+          return el("details", { class: "rr-setting-block", open: true },
+            el("summary", { class: "rr-setting-lbl", text: "Files · " + c.owner() }),
+            el("div", { class: "rr-mono", text: c.value.path || "No path reported" }),
+            skipped ? el("div", { text: "Local Lua function keys are skipped on this host. Use a named rex.action instead." }) : null,
+            ...c.value.bindings.filter(b => b.action && !(remote && b.action === "client.key.forward")).map(b =>
+              el("div", { class: "rr-muted-sm", text: sanitizeDisplayText(b.keys + " → " + b.action) })));
+        });
+        setChildren(bodyHost, sharing, ...files,
           el("div", { class: "rr-row-gap" },
             el("span", { class: "rr-muted-sm", text: "Click any chord to record a new binding (Esc cancels)." }),
             el("button", {

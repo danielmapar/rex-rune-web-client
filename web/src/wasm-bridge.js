@@ -15,6 +15,7 @@ export const EV_MODES = 1 << 7;
 export const EV_SYNC_ACTIVE = 1 << 8;
 export const EV_OSC_7577 = 1 << 9;
 
+export const MODE_CURSOR_STEADY = 1 << 12;
 export const MODE_CURSOR_VISIBLE = 1 << 0;
 export const MODE_APP_CURSOR = 1 << 1;
 export const MODE_ALT_SCREEN = 1 << 2;

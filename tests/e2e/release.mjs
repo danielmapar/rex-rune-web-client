@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+export async function releaseWorkflows(browser, port, step, axe) {
+  const url = "http://127.0.0.1:" + port + "/web/standalone/index.html";
+  const page = await browser.newPage({ viewport: { width: 1080, height: 800 } });
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  page.setDefaultTimeout(12000);
+  const press = key => page.keyboard.press(key);
+  const settings = async tab => {
+    await page.locator('[data-rr-ctl="settings-btn"]').click();
+    await page.getByRole("tab", { name: tab, exact: true }).click();
+  };
+  try {
+    await page.goto(url);
+    await page.waitForSelector(".rr-pane-canvas");
+    await step("Canvas2D incremental redraw agrees with a fresh repaint across wide text, color and cursor changes", async () => {
+      const changed = await page.evaluate(async () => {
+        const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");
+        const { wasm } = window.__rexRuneApp;
+        const handle = wasm.createTerminal(90, 8, 50);
+        const canvas = document.createElement("canvas");
+        const renderer = new Canvas2DTerminalRenderer(canvas);
+        renderer.resizeCanvas(860, 180, 90, 8);
+        const pixels = () => renderer.ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const diffs = [];
+        try {
+          for (const input of ["\x1b[2J\x1b[H" + "状態 abc ".repeat(9), "\x1b[1;24H\x1b[31m変化",
+            "\x1b[1;42H\x1b[7m１２", "\x1b[0m\x1b[2;1H" + "ABCDEFGHIJ".repeat(8),
+            "\x1b[2;35H*\x1b[2;37H", "\x1b[2;40H\x1b[1K", "\x1b[?25l"]) {
+            wasm.feed(handle, new TextEncoder().encode(input));
+            renderer.render(wasm, handle, { force: true });
+            const incremental = pixels();
+            renderer.invalidate();
+            renderer.render(wasm, handle, { force: true });
+            const fresh = pixels();
+            let diff = 0;
+            for (let i = 0; i < fresh.length; i++) if (Math.abs(incremental[i] - fresh[i]) > 2) diff++;
+            diffs.push(diff);
+          }
+        } finally {
+          renderer.dispose();
+          wasm.freeTerminal(handle);
+        }
+        return diffs;
+      });
+      assert.deepEqual(changed, Array(7).fill(0));
+    });
+    await step("Live font weights and fallbacks, forced blinking and reduced motion", async () => {
+      await page.locator('[data-rr-ctl="split-right"]').click();
+      await page.locator(".rr-pane-canvas").nth(1).waitFor();
+      await settings("Terminal");
+      await page.getByLabel("Font weight", { exact: true }).selectOption("500");
+      await page.getByLabel("Bold weight", { exact: true }).selectOption("900");
+      await page.getByRole("checkbox", { name: "Italic", exact: true }).check();
+      await page.getByLabel("Fallback fonts").fill("Test Mono, Noto Sans");
+      await press("Tab");
+      await page.getByLabel("Blink speed").selectOption("custom");
+      await page.getByLabel("Blink duration").fill("400");
+      await press("Tab");
+      await page.getByRole("checkbox", { name: "Force style" }).check();
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".rr-cursor-preview")).visibility === "hidden");
+      const blink = await page.evaluate(async () => {
+        const slot = window.__rexRuneApp;
+        const pane = slot.panes.get(slot.focusedBlockId);
+        const draw = pane.renderer.render.bind(pane.renderer);
+        let repaints = 0;
+        pane.renderer.render = (...args) => { repaints++; return draw(...args); };
+        const start = performance.now();
+        const observer = new MutationObserver(() => {});
+        observer.observe(pane.cursorEl, { attributes: true, attributeFilter: ["hidden"] });
+        for (let i = 1; i <= 100; i++) slot.renderFrame(start + i * 200);
+        const flips = observer.takeRecords().length;
+        observer.disconnect();
+        pane.renderer.render = draw;
+        return { repaints, flips, ms: performance.now() - start };
+      });
+      console.log("100 cursor half-cycles", blink);
+      assert.ok(blink.flips >= 99);
+      assert.equal(blink.repaints, 0);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".rr-cursor-preview")).visibility === "visible");
+      const fonts = await page.evaluate(() => [...window.__rexRuneApp.panes.values()].filter(p => p.mounted).map(p =>
+        [p.renderer.weight, p.renderer.bold, p.renderer.italic, p.renderer.fontFamily.includes('"Test Mono", "Noto Sans"')]));
+      assert.deepEqual(fonts, [[500, 900, true, true], [500, 900, true, true]]);
+      await axe(page, "Terminal appearance");
+      await press("Escape");
+    });
+    await step("Move tab appends without switching sessions, preserves blocks, and stops at either end", async () => {
+      const state = () => page.evaluate(() => {
+        const s = window.__rexRuneApp;
+        return [s.activeSessionId, s.activeWindowId, s.transport._sessions().map(v => v.windows.map(w => w.window_id))];
+      });
+      const before = await state();
+      const move = async direction => {
+        await page.locator('[data-rr-ctl="palette-btn"]').click();
+        await page.locator(".rr-palette-input").fill("Move tab to " + direction + " session");
+        await press("Enter");
+      };
+      await move("previous");
+      assert.deepEqual(await state(), before);
+      await move("next");
+      await page.waitForFunction(() => window.__rexRuneApp.activeWindowId === "window:workstation-2");
+      assert.deepEqual(await state(), [before[0], "window:workstation-2",
+        [["window:workstation-2"], ["window:workstation-3", before[1]]]]);
+      const dst = await page.evaluate(() => window.__rexRuneApp.transport._sessions()[1]);
+      assert.equal(dst.active_window_id, "window:workstation-3");
+      assert.equal(dst.windows[1].layers[0].blocks.length, 2);
+    });
+    await step("Undo Close Off omits both fields and never offers an undo", async () => {
+      await settings("Interface");
+      await page.getByLabel("Undo Close time limit").selectOption("0");
+      await page.getByLabel("Rounded window corners").check();
+      await press("Escape");
+      await page.locator(".rr-tab.active").click({ button: "right" });
+      await page.locator('[data-ctx-action="tab.close"]').click();
+      await page.getByRole("button", { name: "Close tab", exact: true }).last().click();
+      await page.waitForFunction(() => window.__rexRuneApp.transport._sessions()[0].windows.length === 0);
+      assert.deepEqual(await page.evaluate(() => [window.__rexRuneApp.undoAvailable, window.__rexRuneApp.transport.undoStack.length]), [false, 0]);
+    });
+    await revisions(page, step);
+    await step("Active workspace detects a verified update without opening Settings", async () => {
+      const manifest = JSON.parse(fs.readFileSync(new URL("../../dist/manifest.json", import.meta.url)));
+      let checks = 0;
+      await page.route("**/dist/manifest.json", route => {
+        checks++;
+        return route.fulfill({ json: { ...manifest, version: "1.0.0" } });
+      });
+      await page.clock.install();
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+      await page.clock.fastForward(59000);
+      await press("a");
+      await page.clock.fastForward(1100);
+      await page.getByText(/Web client 1.0.0 is available/).waitFor();
+      await settings("Updates");
+      await page.getByRole("button", { name: "Reload to finish" }).waitFor();
+      assert.equal(checks, 1);
+    });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
+// WELCOME selects the revision. Deliberately advertise a newer ceiling in
+// server.version to catch clients that promote a live connection.
+async function revisions(page, step) {
+  const mount = async (revision, process = "missing") => {
+    await page.evaluate(async ({ revision, process }) => {
+      window.__rexRuneApp.dispose();
+      localStorage.removeItem("rex-rune-web.settings.v1");
+      const { mountRexRuneClient, MockRexTransport } = await import("/dist/rex-rune-client.js");
+      class RevisionTransport extends MockRexTransport {
+        setHandlers(handlers) {
+          super.setHandlers({ ...handlers, onReady: info => handlers.onReady({ ...info, api_revision: revision }) });
+        }
+        async rpc(method, payload) {
+          if (method === "server.version") return { api_revision: 42 };
+          if (method === "session.close_window") window.requests.push(payload);
+          if (method === "block.method") {
+            if (payload.method === "program_status") return { records: [] };
+            if (payload.method === "process") {
+              const shell = { name: "bash", pid: 94 };
+              if (process === "missing") throw new Error("no process rights");
+              return { foreground: shell, child: process === "idle" ? shell : undefined };
+            }
+            if (payload.method === "program_resume_records") return {
+              records: ["program_not_found", "program_in_dir"].map(untrusted_reason =>
+                ({ command: ["example"], untrusted_reason, trusted: false })),
+            };
+          }
+          return super.rpc(method, payload);
+        }
+      }
+      window.requests = [];
+      window.__rexRuneApp = mountRexRuneClient(document.getElementById("app"), {
+        transport: new RevisionTransport(), wasmUrl: "/dist/rex_rune_wasm.wasm",
+        initialSettings: { renderer: "canvas2d", undoSeconds: 120, confirmIfRunning: true },
+      });
+    }, { revision, process });
+    await page.waitForSelector(".rr-pane-canvas");
+    assert.equal(await page.evaluate(() => window.__rexRuneApp.serverInfo.apiRevision), Math.min(41, revision));
+  };
+  await step("Negotiated API 31, 33 and 41 use exact close fields, prompt on incomplete data, and hold idle shells", async () => {
+    for (const [revision, process, fields] of [
+      [31, "missing", { undoable: true }],
+      [33, "partial", { undoable_for_secs: 120 }],
+      [41, "missing", { undoable_for_secs: 120 }],
+      [41, "idle", { undoable_for_secs: 600 }],
+    ]) {
+      await mount(revision, process);
+      await page.locator(".rr-tab.active").click({ button: "right" });
+      await page.locator('[data-ctx-action="tab.close"]').click();
+      if (process !== "idle") {
+        await page.getByRole("button", { name: "Keep running" }).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.requests), []);
+        await page.getByRole("button", { name: "Close tab", exact: true }).last().click();
+      }
+      await page.waitForFunction(() => window.requests.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.requests),
+        [{ session_id: "session:workstation-1", window_id: "window:workstation-1", ...fields }]);
+    }
+  });
+  await step("Unsupported transfer explains API 22 and newer servers show both program resume reasons", async () => {
+    await mount(21);
+    await page.keyboard.press("Control+Shift+p");
+    await page.locator(".rr-palette-input").fill("Move tab to next session");
+    assert.ok(await page.locator(".rr-palette-row").first().isDisabled());
+    await page.getByText("Requires Rex API 22 or later").first().waitFor();
+    await page.keyboard.press("Escape");
+    await mount(42);
+    await page.keyboard.press("Control+Shift+p");
+    await page.locator(".rr-palette-input").fill("Program Resume History");
+    await page.keyboard.press("Enter");
+    await page.getByText(/Rex could not find the program/).waitFor();
+    await page.getByText(/Rex found only a different file/).waitFor();
+    await page.keyboard.press("Escape");
+  });
+}

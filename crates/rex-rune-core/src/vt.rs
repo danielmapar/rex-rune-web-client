@@ -38,6 +38,7 @@ pub const MODE_FOCUS_EVENTS: u32 = 1 << 8;
 pub const MODE_SYNC_OUTPUT: u32 = 1 << 9;
 pub const MODE_AUTOWRAP: u32 = 1 << 10;
 pub const MODE_ORIGIN: u32 = 1 << 11;
+pub const MODE_CURSOR_STEADY: u32 = 1 << 12;
 
 pub const DEFAULT_MODES: u32 = MODE_CURSOR_VISIBLE | MODE_AUTOWRAP;
 
@@ -2386,6 +2387,7 @@ impl Terminal {
         if self.csi_inter != 0 {
             if self.csi_inter == b' ' && final_byte == b'q' {
                 let p = self.csi_param_raw(0) as u8;
+                self.set_mode(MODE_CURSOR_STEADY, matches!(p, 2 | 4 | 6));
                 self.cursor_style = match p {
                     0..=2 => 1,
                     3 | 4 => 2,

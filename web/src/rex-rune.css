@@ -1172,3 +1172,15 @@
 .rr-pins .rr-pin { box-sizing: border-box; }
 
 .rr-font-picker { display: grid; gap: 6px; min-width: 0; max-width: 100%; }
+
+.rr-root:not(.rounded) .rr-pane.floating { border-radius: 0; }
+.rr-root.rounded .rr-pane.floating { border-radius: 10px; }
+.rr-cursor-preview { display: inline-block; color: var(--rr-accent); }
+.rr-setting-row .rr-input { max-width: 100%; min-width: 0; }
+
+.rr-blink {
+  position: absolute;
+  pointer-events: none;
+  background: var(--rr-cursor);
+  will-change: opacity;
+}

@@ -523,6 +523,7 @@ export class MockRexTransport {
 
   connect(targetId) {
     const seq = ++this.connectSeq;
+    this.undoStack = [];
     this.activeTarget = targetId || "workstation";
     this.subscribed.clear();
     this.handlers.onState("connecting");
@@ -706,7 +707,7 @@ export class MockRexTransport {
         const idx = sessions.findIndex((s) => s.session_id === payload.session_id);
         if (idx < 0) throw this._rpcError("session_not_found", "session not found");
         const [removed] = sessions.splice(idx, 1);
-        if (payload.undoable) this.undoStack.push({ kind: "session", data: removed, idx });
+        if (payload.undoable || payload.undoable_for_secs) this.undoStack.push({ until: Date.now() + (payload.undoable_for_secs || 60) * 1000, kind: "session", data: removed, idx });
         return {};
       }
       case "session.set_label": {
@@ -752,7 +753,7 @@ export class MockRexTransport {
         const idx = s.windows.findIndex((w) => getWindowId(w) === payload.window_id);
         if (idx < 0) throw this._rpcError("not_found", "window not found");
         const [removed] = s.windows.splice(idx, 1);
-        if (payload.undoable) this.undoStack.push({ kind: "window", sessionId: s.session_id, data: removed, idx });
+        if (payload.undoable || payload.undoable_for_secs) this.undoStack.push({ until: Date.now() + (payload.undoable_for_secs || 60) * 1000, kind: "window", sessionId: s.session_id, data: removed, idx });
         if (s.active_window_id === payload.window_id) {
           s.active_window_id = s.windows[Math.min(idx, s.windows.length - 1)]?.window_id || null;
         }
@@ -1003,13 +1004,14 @@ export class MockRexTransport {
         } else {
           found.win.focused_block_id = found.layer.blocks[0].block_id;
         }
-        if (payload.undoable) {
-          this.undoStack.push({ kind: "window_restore", sessionId: s.session_id, data: snapWin, idx: wIdx });
+        if (payload.undoable || payload.undoable_for_secs) {
+          this.undoStack.push({ until: Date.now() + (payload.undoable_for_secs || 60) * 1000, kind: "window_restore", sessionId: s.session_id, data: snapWin, idx: wIdx });
         }
         s.revision = ++this.rev;
         return { revision: s.revision };
       }
       case "client.undo_close": {
+        this.undoStack = this.undoStack.filter(entry => entry.until > Date.now());
         const top = this.undoStack.pop();
         if (!top) throw this._rpcError("not_found", "nothing left to undo");
         if (top.kind === "session") {

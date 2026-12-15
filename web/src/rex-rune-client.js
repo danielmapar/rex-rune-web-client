@@ -54,6 +54,9 @@ export {
  * @param {object} options.transport - GatewayRexTransport, MockRexTransport, or custom adapter
  * @param {string|Uint8Array} [options.wasmUrl] - URL or raw bytes of rex_rune_wasm.wasm
  * @param {string} [options.manifestUrl] Same-origin web client deployment manifest for Settings → Updates.
+ * @param {string[]} [options.configTargets] Trusted targets supporting client.keymap and config RPCs.
+ * @param {string} [options.localTargetId] Trusted local target, already connected in a slot.
+ * @param {string[]} [options.relayMethods] Methods authorized for local custom actions on the selected host.
  * @param {function} [options.onToast]
  * @param {function} [options.onAttentionChange]
  * @param {function} [options.onTitleChange]

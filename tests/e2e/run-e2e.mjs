@@ -4,6 +4,7 @@
 
 import { discoverTargets } from "../../scripts/gateway-targets.mjs";
 import { exerciseGatewaySlots } from "./gateway-slots.mjs";
+import { releaseWorkflows } from "./release.mjs";
 import { exerciseWorkspace } from "./workspace.mjs";
 import { exerciseKeyboard } from "./keyboard.mjs";
 import assert from "node:assert/strict";
@@ -120,8 +121,26 @@ server.on("upgrade", (req, socket) => {
       let msg;
       try { msg = JSON.parse(raw.toString("utf8")); } catch { continue; }
       connection.messages.push(msg);
+      if (msg.type === "subscribe" && connection.url.startsWith("/slots/")) {
+        for (const block_id of msg.blocks) wsSendText(socket, { type: "block.hydrated", block_id, sub_gen: msg.sub_gens[block_id] });
+      }
       if (msg.type === "rpc") {
-        if (msg.method === "server.version") {
+        if (msg.method === "client.keymap") {
+          const local = connection.url.endsWith("drv-1");
+          const bindings = local ? [
+            { keys: ["ctrl+j"], action: "client.mode.enter", args: { name: "jobs", once: true } },
+            { keys: ["r"], mode: "jobs", action: "check" },
+            { keys: ["ctrl+h"], action: "client.key.forward" },
+          ] : [{ keys: ["ctrl+j"], action: "client.settings", source: "this computer" }];
+          wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: {
+            bindings: bindings.concat(msg.payload.defaults[0].bindings.map(b => ({ ...b, source: "web-defaults" }))),
+            config: { path: local ? "/local/init.lua" : "/remote/init.lua" },
+            actions: local ? [{ kind: "lua", name: "check", title: "Check build" }] : [],
+            modes: local ? [{ name: "jobs", exclusive: true }] : [],
+          } });
+        } else if (msg.method === "client.action") {
+          connection.actionId = msg.id;
+        } else if (msg.method === "server.version") {
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { rex_version: "1.0.1", api_revision: 31 } });
         } else if (msg.method === "session.attach_all") {
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: { sessions: [{ session_id: "session:gw-1", label: "gw" }] } });
@@ -244,6 +263,23 @@ async function runStep(name, fn) {
   console.log(`  [PASS] ${name} (${Date.now() - t0}ms)`);
 }
 
+// WebKit tries to insert a user-agent stylesheet for a bare native
+// select under strict CSP. Verify the source of *each* exception.
+const createLine = fs.readFileSync(path.join(ROOT, "web/src/ui/dom.js"), "utf8").split("\n")
+  .findIndex(line => line.includes("const node = document.createElement(tag)")) + 1;
+if (webkit) browser.on("context", context => {
+  context.addInitScript(line => {
+    document.addEventListener("securitypolicyviolation", event => {
+      if (event.blockedURI === "inline" && event.effectiveDirective.startsWith("style-src") &&
+          event.sourceFile.endsWith("/web/src/ui/dom.js") && event.lineNumber === line) return;
+      console.error("Unexpected policy violation", event.sourceFile, event.lineNumber, event.effectiveDirective);
+    });
+  }, createLine);
+});
+function nativeSelectDiagnostic(msg) {
+  return webkit && msg.text().startsWith("Refused to apply a stylesheet because its hash,");
+}
+
 async function assertZeroAxeViolations(page, label) {
   const hasAxe = await page.evaluate(() => Boolean(window.axe));
   if (!hasAxe) await page.addScriptTag({ url: "/__e2e__/axe.min.js" });
@@ -252,21 +288,25 @@ async function assertZeroAxeViolations(page, label) {
   assert.equal(
     bad.length,
     0,
-    `${label} axe violations: ${JSON.stringify(bad.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })))}`,
+    `${label} axe violations: ${JSON.stringify(bad.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => [n.target, n.failureSummary]) })))}`,
   );
 }
 
-async function runChromiumSuites() {
+async function runDesktopSuites() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 820 } });
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error") pageErrors.push(msg.text());
+    if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) pageErrors.push(msg.text());
   });
 
   await page.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
   await page.waitForSelector(".rr-tab", { timeout: 10_000 });
   await page.waitForSelector(".rr-pane-canvas", { timeout: 10_000 });
+
+  const hasGL = await page.evaluate(() => Boolean(document.createElement("canvas").getContext("webgl2")));
+  if (!webkit && !firefox) assert.ok(hasGL, "Chromium must exercise WebGL2");
+  console.log("Desktop renderer", hasGL ? "WebGL2" : "Canvas2D fallback");
 
   await runStep("1. Zero literal 'null'/'undefined' & canonical Rex rev-31 tab names", async () => {
     const bodyText = await page.evaluate(() => document.body.innerText);
@@ -309,9 +349,9 @@ async function runChromiumSuites() {
     await page.locator(".rr-tab .rr-tab-main").nth(1).click();
     const webglAlive = await page.evaluate(() => {
       const p = [...window.__rexRuneApp.panes.values()].find((x) => x.mounted);
-      return Boolean(p?.renderer?.gl && !p.renderer.gl.isContextLost());
+      return p?.renderer?.gl && !p.renderer.gl.isContextLost() ? 'gl' : p?.renderer?.ctx ? 'canvas' : null;
     });
-    assert.equal(webglAlive, true, "Tab revisit MUST retain an active non-lost WebGL2 context!");
+    assert.equal(webglAlive, hasGL ? "gl" : "canvas", "Tab revisit MUST retain an active non-lost WebGL2 context!");
 
     // Click New Tab, then type Enter -> MUST go to PTY and NOT spawn a 4th duplicate tab (F-2-22 P0!)
     await page.click('[data-rr-ctl="new-tab"]');
@@ -576,9 +616,9 @@ async function runChromiumSuites() {
     await page.selectOption('select[aria-label="Rendering engine"]', "webgl2");
     const isWebgl2 = await page.evaluate(() => {
       const p = [...window.__rexRuneApp.panes.values()].find((x) => x.mounted);
-      return Boolean(p?.renderer?.gl);
+      return p?.renderer?.gl ? "gl" : p?.renderer?.ctx ? "canvas" : null;
     });
-    assert.equal(isWebgl2, true, "WebGL2 context must re-initialize cleanly after Canvas2D switch!");
+    assert.equal(isWebgl2, hasGL ? "gl" : "canvas", "WebGL2 context must re-initialize cleanly after Canvas2D switch!");
 
     // Check remaining tabs + axe
     for (const tabName of ["Shortcuts", "Notifications", "About", "Interface"]) {
@@ -618,7 +658,7 @@ async function runChromiumSuites() {
     const mobileErrors = [];
     mobilePage.on("pageerror", (err) => mobileErrors.push(`pageerror: ${err.message}`));
     mobilePage.on("console", (msg) => {
-      if (msg.type() === "error") mobileErrors.push(`console.error: ${msg.text()}`);
+      if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) mobileErrors.push(`console.error: ${msg.text()}`);
     });
     const foreignReqs = [];
     mobilePage.on("request", (req) => {
@@ -637,7 +677,7 @@ async function runChromiumSuites() {
     const gwErrors = [];
     gwPage.on("pageerror", (err) => gwErrors.push(`pageerror: ${err.message}`));
     gwPage.on("console", (msg) => {
-      if (msg.type() === "error") gwErrors.push(`console.error: ${msg.text()}`);
+      if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) gwErrors.push(`console.error: ${msg.text()}`);
     });
     await gwPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=gateway&targets=/custom/targets&ws=/custom/ws`, { waitUntil: "domcontentloaded" });
     await gwPage.waitForSelector('.rr-tab.active .rr-tab-title:has-text("active-tab")', { timeout: 10_000 });
@@ -1141,7 +1181,7 @@ async function runChromiumSuites() {
     const panErrors = [];
     panPage.on("pageerror", (err) => panErrors.push(err.message));
     panPage.on("console", (msg) => {
-      if (msg.type() === "error") panErrors.push(msg.text());
+      if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) panErrors.push(msg.text());
     });
     await panPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
     await panPage.waitForSelector(".rr-pane-canvas");
@@ -1536,7 +1576,7 @@ async function runChromiumSuites() {
     const touchErrors = [];
     touchPage.on("pageerror", (err) => touchErrors.push(err.message));
     touchPage.on("console", (msg) => {
-      if (msg.type() === "error") touchErrors.push(msg.text());
+      if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) touchErrors.push(msg.text());
     });
     await touchPage.goto(`http://127.0.0.1:${port}/web/standalone/index.html?mode=mock`, { waitUntil: "networkidle" });
     await touchPage.waitForSelector(".rr-pane-canvas");
@@ -1552,17 +1592,19 @@ async function runChromiumSuites() {
       const touchAction = getComputedStyle(canvas).touchAction;
 
       const dispatchTouch = (type, x, y, count = 1) => {
-        const pt = new Touch({ identifier: 1, target: canvas, clientX: x, clientY: y, pageX: x, pageY: y });
-        const touches = type === "touchend" ? [] : (count === 2
-          ? [pt, new Touch({ identifier: 2, target: canvas, clientX: x + 30, clientY: y, pageX: x + 30, pageY: y })]
-          : [pt]);
-        canvas.dispatchEvent(new TouchEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          touches,
-          targetTouches: touches,
-          changedTouches: [pt],
-        }));
+        const point = (identifier, clientX) => ({ identifier, target: canvas, clientX, clientY: y, pageX: clientX, pageY: y });
+        const pt = point(1, x);
+        const touches = type === "touchend" ? [] : count === 2 ? [pt, point(2, x + 30)] : [pt];
+        let event;
+        try {
+          event = new TouchEvent(type, { bubbles: true, cancelable: true,
+            touches: touches.map(t => new Touch(t)), targetTouches: touches.map(t => new Touch(t)), changedTouches: [new Touch(pt)] });
+        } catch {
+          // WebKit exposes Touch but disallows construction. Keep the same
+          // coordinates and event phases. Suite 13 also uses native taps.
+          event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches, targetTouches: touches, changedTouches: [pt] });
+        }
+        canvas.dispatchEvent(event);
       };
 
       const dragFinger = async (x0, y0, x1, y1, steps = 6) => {
@@ -1701,10 +1743,11 @@ async function runChromiumSuites() {
 
 try {
   if (!process.argv.includes("--keyboard")) {
-    if (!webkit && !firefox && !workspaceOnly) await runChromiumSuites();
+    if (!workspaceOnly) await runDesktopSuites();
     await runStep("Gateway slots isolate sockets, choices and close actions, and skip relay probes", () =>
       exerciseGatewaySlots(browser, port, { connections, probes, send: wsSendText }));
     await exerciseWorkspace(browser, port, runStep, assertZeroAxeViolations);
+    await releaseWorkflows(browser, port, runStep, assertZeroAxeViolations);
   }
   if (!workspaceOnly) await runStep("13. Mobile terminal keyboard, viewport events, gestures, IME & settings", async () => {
     const desktop = await browser.newPage();
@@ -1723,10 +1766,7 @@ try {
     const iosErrors = [];
     iosPage.on("pageerror", (err) => iosErrors.push(err.message));
     iosPage.on("console", (msg) => {
-      // WebKit creates a user-agent stylesheet for every native <select>.
-      // Its strict-CSP diagnostic occurs even for document.createElement("select").
-      if (webkit && msg.text().startsWith("Refused to apply a stylesheet because its hash,")) return;
-      if (msg.type() === "error") iosErrors.push(msg.text());
+      if (msg.type() === "error" && !nativeSelectDiagnostic(msg)) iosErrors.push(msg.text());
     });
     await iosPage.addInitScript(() => {
       Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), {
@@ -1910,6 +1950,7 @@ try {
     assert.deepEqual(iosErrors, [], "App errors before axe");
     await assertZeroAxeViolations(iosPage, "Keyboard settings");
     await iosPage.evaluate(() => window.__rexRuneApp.setThemeId("paper-light"));
+    await iosPage.evaluate(() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))));
     await assertZeroAxeViolations(iosPage, "Paper Light keyboard settings");
     await iosPage.keyboard.press("Escape");
     await kb("ctrl").tap();

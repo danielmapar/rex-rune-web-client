@@ -1,0 +1,280 @@
+// A config's owner is the connection that answered client.keymap, never a
+// source label, host name, CLI message or event supplied by another server.
+import { DEFAULT_SHORTCUTS, eventToChord } from "../keymap.js";
+import { containsControlChars, sanitizeDisplayText } from "../protocol.js";
+
+const actions = DEFAULT_SHORTCUTS.map(({ id: name, label: title }) => ({ name, title, kind: "client" }));
+const defaults = DEFAULT_SHORTCUTS.filter(s => s.keys).map(s => ({ keys: [s.keys], action: s.id }));
+const clientActions = new Set(actions.map(a => a.name));
+const source = "web-defaults";
+const list = value => Array.isArray(value) ? value.slice(0, 2048) : [];
+const sequence = keys => list(keys).slice(0, 8).map(key => String(key).toLowerCase()
+  .replace(/^(cmd|super)\+/, "ctrl+").replace(/\b(up|down|left|right)$/, "arrow$1")).join(" ");
+
+export function parseConfig(reply) {
+  if (!Array.isArray(reply?.bindings)) throw new Error("Invalid keymap");
+  const bindings = [];
+  const present = new Set();
+  for (const row of list(reply.bindings)) {
+    if (!row || !Array.isArray(row.keys) || row.keys.length > 8) continue;
+    const keys = sequence(row.keys);
+    if (!keys || keys.length > 256 || containsControlChars(keys)) continue;
+    if (!row.mode) present.add(keys);
+    if (row.source !== source) bindings.push({ ...row, keys });
+  }
+  // Rex removes an unbound default from its reply. Preserve that removal
+  // when layering this machine above the other server.
+  for (const row of defaults) {
+    const keys = sequence(row.keys);
+    if (!present.has(keys)) bindings.push({ keys, action: null });
+  }
+  const path = reply.config?.path;
+  return {
+    path: typeof path === "string" && path.length <= 4096 && !containsControlChars(path) ? path : "",
+    bindings,
+    modes: list(reply.modes).filter(m => typeof m?.name === "string"),
+    actions: list(reply.actions).filter(a => a?.kind === "lua" && typeof a.name === "string" && !clientActions.has(a.name)),
+  };
+}
+
+export function allowedCall(method, args, allowed) {
+  const name = method === "block.method" ? args?.method : method;
+  return Array.isArray(allowed) && [method, name].every(value => typeof value === "string" && /^[a-z][a-z0-9_.]{0,127}$/.test(value) &&
+    !/^(client|data|session\.(attach|attach_all|bootstrap|detach)|server\.(stop|tailscale)|hosts\.(put|remove))(\.|$)/.test(value)) &&
+    allowed.includes(method === "block.method" ? method + ":" + name : method);
+}
+
+// Bound even authorized payloads. A config cannot substitute a different
+// session or pane for the one selected by the gesture that began the action.
+export function scopedArgs(args, ctx) {
+  if (args == null) return true;
+  if (typeof args !== "object" || Array.isArray(args)) return false;
+  let budget = 65536;
+  function check(value, depth) {
+    if (depth > 12 || --budget < 0) return false;
+    if (typeof value === "string") return (budget -= value.length) >= 0;
+    if (value === null || typeof value !== "object") return true;
+    for (const key of Object.keys(value)) {
+      const item = value[key];
+      if ((budget -= key.length) < 0 || ["__proto__", "prototype", "constructor"].includes(key) ||
+          (key.endsWith("session_id") && item !== ctx.session) ||
+          (key.endsWith("window_id") && item !== ctx.win) ||
+          (key.endsWith("block_id") && item !== ctx.pane.blockId) || !check(item, depth + 1)) return false;
+    }
+    return true;
+  }
+  return check(args, 0);
+}
+
+export class ConfigController {
+  constructor(slot) {
+    this.slot = slot;
+    this.version = 0;
+    this.reset();
+  }
+
+  reset() {
+    this.version++;
+    this.pending = null;
+    this.relay = null;
+    this.loading = false;
+    this.value = null;
+    this.clearMode();
+  }
+
+  clearMode() {
+    this.stack = [];
+    this.prefix = "";
+    clearTimeout(this.timer);
+  }
+
+  async read(reload = false) {
+    const s = this.slot;
+    if (this.loading || !Array.isArray(s.options.configTargets) ||
+        !s.options.configTargets.includes(s.selectedTargetId) || s.connState !== "connected") return;
+    this.loading = true;
+    const id = ++this.version;
+    const owner = this.owner();
+    try {
+      if (reload) await s._rpc({ method: "server.config_reload", payload: {} });
+      if (this.version !== id) return;
+      const reply = await s._rpc({ method: "client.keymap", payload: { actions, defaults: [{ name: source, bindings: defaults }] } });
+      if (this.version !== id) return;
+      this.value = parseConfig(reply);
+      this.clearMode();
+      if (reload) s.slots.selected?._toast("Reloaded " + owner + "’s Rex config.");
+    } catch {
+      if (this.version === id) {
+        this.value = null;
+        s.slots.selected?._toast("Could not load " + owner + "’s Rex config.", "warn");
+      }
+    } finally {
+      if (this.version === id) this.loading = false;
+    }
+  }
+
+  local() {
+    return this.slot.selectedTargetId === this.slot.options.localTargetId;
+  }
+
+  owner() {
+    return this.local() ? "this computer" : this.slot.hostLabel();
+  }
+
+  sources() {
+    const s = this.slot;
+    const home = !this.local() && s.settings.shareConfig !== false &&
+      s.slots.items.find(other => other.config.local() && other.config.value);
+    return [home?.config, this].filter(c => c?.value && c.slot.connState === "connected" && !c.slot.slotClosed);
+  }
+
+  commands() {
+    const items = [];
+    const seen = new Set();
+    for (const c of this.sources()) {
+      const name = c.owner() + "’s";
+      const category = c.local() ? "This computer" : c.owner();
+      const value = c.value;
+      const valid = () => this.sources().includes(c) && c.value === value;
+      items.push({ category, label: "Reload " + name + " Rex config", action: () => valid() && c.read(true) });
+      if (value.path) items.push({ category, label: "Copy " + name + " config file path", action: async () => {
+        if (!valid()) return;
+        const ok = await this.slot._writeClipboard(value.path);
+        this.slot._toast((ok ? "Copied " : "Could not copy ") + name + " config file path.", ok ? "info" : "warn");
+      } });
+      for (const a of value.actions) {
+        const label = sanitizeDisplayText(a.title || a.name);
+        if (!label || seen.has(label) || list(a.args).some(arg => arg?.required)) continue;
+        seen.add(label);
+        items.push({ category, label, action: () => valid() && this.run(c, a.name) });
+      }
+    }
+    return items;
+  }
+
+  // Return true for a consumed shortcut, false for an explicit unbinding
+  // (send the original key to the terminal), undefined for ordinary routing.
+  key(ev) {
+    const chord = eventToChord(ev);
+    if (!chord) return;
+    const sources = this.sources();
+    if (!sources.length || ev.isComposing || !this.slot.windowFocused) return;
+    const mode = this.stack.at(-1);
+    if (mode && !sources.includes(mode.owner)) { this.clearMode(); return; }
+    if (mode && chord === "escape") {
+      this.stack.pop();
+      this.prefix = "";
+      return true;
+    }
+    const seq = this.prefix + chord;
+    this.prefix = "";
+    for (const name of mode ? [mode.name, ""] : [""]) {
+      for (const c of sources) {
+        if (name && mode.owner !== c) continue;
+        const b = c.value.bindings.find(b => (b.mode || "") === name &&
+          (b.keys === seq || b.keys.startsWith(seq + " ")) && (c === this || b.action !== "client.key.forward"));
+        if (!b) {
+          if (name && c.value.modes.some(m => m.name === name && list(m.blocked).some(k => sequence(k) === seq))) return true;
+          continue;
+        }
+        if (b.keys !== seq) {
+          this.prefix = seq + " ";
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => { this.prefix = ""; }, 1500);
+          return true;
+        }
+        if (mode?.once) this.stack.pop();
+        if (!b.action) return false;
+        if (b.action === "client.mode.enter") {
+          const next = c.value.modes.find(m => m.name === b.args?.name);
+          if (next && this.stack.length < 8) this.stack.push({ ...next, owner: c, once: b.args.once });
+        } else if (b.action === "client.mode.exit") this.stack.pop();
+        else if (b.action === "client.mode.exit_all") this.clearMode();
+        else if (clientActions.has(b.action)) this.slot._dispatchAction(b.action);
+        else if (b.action === "pane.split" && ["up", "down", "left", "right"].includes(b.args?.direction)) this.slot._splitPane(b.args.direction);
+        else if (c.value.actions.some(a => a.name === b.action)) this.run(c, b.action, b.args);
+        else if (b.action === "client.key.forward" && c === this) this.run(c, b.action, b.args, ev);
+        else return false;
+        return true;
+      }
+      if (mode?.exclusive) return true;
+    }
+  }
+
+  async run(c, action, args, key) {
+    const host = this.slot;
+    const ctx = host._inputContext();
+    if (!ctx || ctx.copy || !host.windowFocused || !this.sources().includes(c) || this.pending || c.relay) return;
+    const version = c.version;
+    const current = () => host._validInput(ctx) && host.windowFocused && this.sources().includes(c) && c.version === version;
+    const payload = { session_id: ctx.session, block_id: ctx.pane.blockId };
+    const pending = { queue: [], current, ctx, bytes: 0, failed: false };
+    this.pending = pending;
+    let relay;
+    try {
+      if (key) {
+        const name = key.key.toLowerCase();
+        payload.key = { key: name.length === 1 ? "key_" + name : name,
+          mods: eventToChord(key).split("+").slice(0, -1).join("+"), text: "", action: "press" };
+      } else {
+        Object.assign(payload, { action, args, origin: "key" });
+        if (c !== this) {
+          const id = crypto.randomUUID();
+          payload.server = host.hostLabel();
+          payload.servers = [{ id, name: payload.server }];
+          relay = { id, host, current, ctx, seen: new Set(), busy: false };
+          c.relay = relay;
+        }
+      }
+      await c.slot._rpc({ method: key ? "client.key" : "client.action", payload }, 60000);
+      if (this.pending !== pending || pending.failed || !current()) return;
+      this.pending = null;
+      for (const [data, follow] of pending.queue) {
+        if (!current() || !host._sendPtyInput(ctx.pane.blockId, data, { follow })) break;
+      }
+    } catch {
+      host._toast("Rex action interrupted. Check the terminal before continuing.", "warn");
+    } finally {
+      if (this.pending === pending) this.pending = null;
+      if (relay && c.relay === relay) c.relay = null;
+    }
+  }
+
+  buffer(block, data, follow) {
+    const p = this.pending;
+    if (!p || p.ctx.pane.blockId !== block) return false;
+    if (p.failed) return true;
+    p.bytes += data.length;
+    if (p.current() && p.queue.length < 256 && p.bytes <= 16384) p.queue.push([data, follow]);
+    else {
+      // Losing even one key could turn a later Enter into a different command.
+      p.queue = [];
+      p.failed = true;
+      this.slot._toast("Input discarded during Rex action.", "warn");
+    }
+    return true;
+  }
+
+  async requested({ call_id, server, method, args }) {
+    const r = this.relay;
+    if (!this.local() || !this.value || typeof call_id !== "string" || !call_id || call_id.length > 256) return;
+    const version = this.version;
+    const reply = payload => {
+      if (version === this.version) return this.slot._rpc({ method: "client.reply", payload: { call_id, ...payload } }, 8000).catch(() => {});
+    };
+    if (!r || !r.current() || server !== r.id || r.busy || r.seen.size >= 64 || r.seen.has(call_id) ||
+        !allowedCall(method, args, r.host.options.relayMethods || []) || !scopedArgs(args, r.ctx)) {
+      return reply({ error: { code: "refused", message: "Request outside the allowed action scope" } });
+    }
+    r.seen.add(call_id);
+    r.busy = true;
+    try {
+      const result = await r.host._rpc({ method, payload: args ?? {} }, 8000);
+      if (r.current() && this.relay === r) await reply({ result });
+    } catch {
+      await reply({ error: { code: "failed", message: "Host call failed or timed out and may have run" } });
+    } finally {
+      r.busy = false;
+    }
+  }
+}

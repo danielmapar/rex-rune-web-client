@@ -89,7 +89,7 @@ export class PaletteController {
         ev.preventDefault();
         ev.stopPropagation();
         const chosen = this.filtered[this.selectedIdx];
-        if (chosen) {
+        if (chosen && !chosen.disabled) {
           this.close();
           chosen.action?.();
         }
@@ -144,6 +144,8 @@ export class PaletteController {
       el("button", {
         type: "button",
         role: "option",
+        disabled: item.disabled,
+        "aria-disabled": String(Boolean(item.disabled)),
         tabindex: "-1",
         "aria-selected": String(idx === this.selectedIdx),
         class: `rr-palette-row${idx === this.selectedIdx ? " active" : ""}`,

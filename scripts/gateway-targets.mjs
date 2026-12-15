@@ -1,55 +1,104 @@
-// Call only after authorizing the inventory for the signed-in user. Keep SSH
-// aliases, listener paths and tags server-side. The probe gets an AbortSignal.
+// One instance per authorization scope. Always pass the currently authorized
+// records. Unversioned targets are keyed by immutable object identity.
 import { filterTargets } from "../dist/transport.js";
 
-async function available(probe, target, timeoutMs) {
-  const controller = new AbortController();
-  let timer;
-  const deadline = new Promise(resolve => {
-    timer = setTimeout(() => {
-      resolve(false);
-      controller.abort();
-    }, timeoutMs);
-  });
-  try {
-    return (await Promise.race([deadline, probe(target, controller.signal)])) === true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+const MAX_PROBES = 4;
+const MAX_WAITING = 64;
+const MAX_ENTRIES = 256;
+
+function cacheKey(target) {
+  const version = target.endpointVersion;
+  return (typeof version === "string" && version.length > 0 && version.length <= 128) || Number.isSafeInteger(version)
+    ? JSON.stringify([target.id, version]) : target;
 }
 
-// Create once per authorized inventory with immutable records. Replacing a
-// record invalidates its entry. Each lookup retains the caller's target order.
 export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
   if (!Number.isFinite(ttlMs) || ttlMs < 0 || ttlMs > 60000) throw new RangeError("Invalid probe TTL");
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw new RangeError("Invalid probe timeout");
-  const cache = new WeakMap();
-  const cached = target => {
-    const hit = cache.get(target);
-    if (hit && performance.now() < hit.expires) return hit.result;
-    const entry = { expires: Infinity };
-    entry.result = available(probe, target, timeoutMs)
-      .finally(() => { entry.expires = performance.now() + ttlMs; });
-    cache.set(target, entry);
-    return entry.result;
-  };
-  return async authorized => {
-    const targets = filterTargets(authorized).filter(target => typeof target.id === "string");
-    const output = new Array(targets.length);
+  const cache = new Map();
+  const pending = new Map();
+  const queue = new Set();
+  const running = new Set();
+
+  function finish(job, available) {
+    if (!pending.delete(job.key)) return;
+    queue.delete(job);
+    clearTimeout(job.timer);
+    if (ttlMs && running.has(job) && !job.signal.aborted) {
+      if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
+      cache.set(job.key, { available, expires: performance.now() + ttlMs });
+    }
+    job.resolve(available);
+  }
+
+  function pump() {
+    while (queue.size && running.size < MAX_PROBES) {
+      const [job] = queue;
+      queue.delete(job);
+      if (performance.now() >= job.deadline) {
+        finish(job, false);
+        continue;
+      }
+      running.add(job);
+      Promise.resolve().then(() => job.signal.aborted ? false : probe(job.target, job.signal))
+        .then(ok => complete(job, ok === true), () => complete(job, false));
+    }
+  }
+
+  function complete(job, ok) {
+    if (!running.has(job)) return;
+    if (!job.signal.aborted) finish(job, ok && performance.now() < job.deadline);
+    running.delete(job);
+    pump();
+  }
+
+  function lookup(target, deadline) {
+    const key = cacheKey(target);
+    const hit = cache.get(key);
+    if (hit && performance.now() < hit.expires) return hit.available;
+    cache.delete(key);
+    if (pending.has(key)) return pending.get(key).result;
+    if (queue.size >= MAX_WAITING) return false;
+    const controller = new AbortController();
+    const { promise: result, resolve } = Promise.withResolvers();
+    const job = { target, key, deadline, result, resolve, controller, signal: controller.signal };
+    job.timer = setTimeout(() => {
+      // Retain the slot until a non-cooperative probe has actually stopped.
+      controller.abort();
+      finish(job, false);
+    }, Math.ceil(deadline - performance.now()));
+    pending.set(key, job);
+    queue.add(job);
+    pump();
+    return result;
+  }
+
+  async function discover(authorized) {
+    const deadline = performance.now() + timeoutMs;
+    const targets = filterTargets(authorized).filter(target => typeof target.id === "string" && target.id);
+    const output = targets.map(({ id, label }) => ({ id, label: typeof label === "string" ? label : id, available: false }));
     let next = 0;
     async function worker() {
-      while (next < targets.length) {
+      while (next < targets.length && performance.now() < deadline) {
         const index = next++;
-        const target = targets[index];
-        const { id, label } = target;
-        output[index] = { id, label: typeof label === "string" ? label : id, available: await cached(target) };
+        output[index].available = await lookup(targets[index], deadline);
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(MAX_PROBES, targets.length) }, worker));
     return output;
+  }
+
+  // For the gateway supervisor after it terminates unresponsive probe workers.
+  // Old callbacks must never resolve or populate an entry in a new generation.
+  discover.reset = () => {
+    for (const job of pending.values()) {
+      job.controller.abort();
+      finish(job, false);
+    }
+    running.clear();
+    cache.clear();
   };
+  return discover;
 }
 
 export function discoverTargets(authorized, probe) {

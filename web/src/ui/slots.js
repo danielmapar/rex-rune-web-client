@@ -1,3 +1,4 @@
+import { watchDeployment } from "../updates.js";
 // A slot owns its own transport, WASM handles and subscription generations.
 // Window and block IDs are only meaningful inside that connection.
 import { el, setChildren } from "./dom.js";
@@ -19,14 +20,17 @@ export class WorkspaceSlots {
   // Each connection has isolated WASM state, but painting follows one display clock.
   startRendering() {
     if (this.frameRequest != null) return;
-    const tick = () => {
+    const url = this.selected?.options.manifestUrl;
+    if (url) this.stopUpdates = watchDeployment(this, url);
+    const tick = now => {
       this.frameRequest = requestAnimationFrame(tick);
-      for (const slot of this.items) slot.renderFrame();
+      for (const slot of this.items) slot.renderFrame(now);
     };
     this.frameRequest = requestAnimationFrame(tick);
   }
 
   stopRendering() {
+    this.stopUpdates?.();
     cancelAnimationFrame(this.frameRequest);
     this.frameRequest = null;
   }

@@ -121,14 +121,20 @@ test("a mixed deployment cannot offer a reload and paths in the manifest cannot 
     paths.push(url.pathname);
     if (url.pathname === "/assets/manifest.json") return Response.json(manifest);
     assert.equal(opts.cache, "reload");
-    return new Response(fs.readFileSync(new URL(url.pathname.slice("/assets/".length), dir)));
+    return new Response(fs.readFileSync(new URL(url.pathname.slice("/assets/".length).replace("added.js", "updates.js"), dir)));
   });
   assert.equal(await deployedVersion("/assets/manifest.json"), manifest.version);
   assert.equal(paths.length, 1 + Object.keys(manifest.files).length);
-  manifest.files["ui/slots.js"].sha256 = "0".repeat(64);
-  await assert.rejects(deployedVersion("/assets/manifest.json"), /digest mismatch/);
+  await Promise.all([deployedVersion("/assets/manifest.json"), deployedVersion("/assets/manifest.json")]);
+  assert.equal(paths.length, 1 + Object.keys(manifest.files).length);
+  delete manifest.files["ui/slots.js"];
+  manifest.files["added.js"] = manifest.files["updates.js"];
+  await Promise.all([1, 2].map(() => deployedVersion("/assets/manifest.json", { fresh: true })));
+  assert.equal(paths.length, 2 * (1 + Object.keys(manifest.files).length));
+  manifest.files["added.js"].sha256 = "0".repeat(64);
+  await assert.rejects(deployedVersion("/assets/manifest.json", { fresh: true }), /digest mismatch/);
   manifest.files["../unexpected"] = manifest.files["updates.js"];
-  await assert.rejects(deployedVersion("/assets/manifest.json"), /Unexpected deployment file/);
+  await assert.rejects(deployedVersion("/assets/manifest.json", { fresh: true }), /Unexpected deployment file/);
   assert.ok(paths.every(name => name.startsWith("/assets/")));
 });
 
@@ -154,14 +160,63 @@ test("gateway timeouts abort hung probes, bound concurrency and allow recovery a
     if (!failed) return true;
     if (target.id === "1") throw new Error("unavailable");
     peak = Math.max(peak, ++active);
-    signal.addEventListener("abort", () => { active--; aborted++; }, { once: true });
-    return new Promise(() => {});
+    return new Promise(resolve => signal.addEventListener("abort", () => { active--; aborted++; resolve(false); }, { once: true }));
   }, 0, 20);
   const offline = await discover(targets);
-  assert.equal(aborted, 7);
+  assert.equal(aborted, 4);
   assert.equal(peak, 4);
   assert.ok(offline.every(t => !t.available));
   failed = false;
   assert.ok((await discover(targets)).every(t => t.available));
   assert.throws(() => createTargetDiscovery(() => true, 0, Infinity));
+});
+
+test("cloned inventories share only versioned probes within one scope", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  const inventory = Array.from({ length: 40 }, (_, i) => ({ id: String(i), endpointVersion: 1 }));
+  let calls = 0;
+  const discover = createTargetDiscovery(async () => { calls++; return true; });
+  const results = await Promise.all([discover(inventory), discover(structuredClone(inventory))]);
+  assert.ok(results.flat().every(t => t.available));
+  assert.equal(calls, 40);
+  inventory[0].endpointVersion++;
+  await discover(structuredClone(inventory));
+  assert.equal(calls, 41);
+  const other = createTargetDiscovery(() => false);
+  assert.equal((await other(inventory))[0].available, false);
+});
+
+test("a whole inventory has one deadline even when probes ignore abort", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  const inventory = Array.from({ length: 40 }, (_, i) => ({ id: String(i), endpointVersion: 1 }));
+  let calls = 0;
+  const discover = createTargetDiscovery(() => {
+    calls++;
+    return new Promise(() => {});
+  }, 0, 40);
+  const start = performance.now();
+  const results = await Promise.all([discover(inventory), discover(structuredClone(inventory)), discover([{ id: "other" }])]);
+  assert.equal(results.flat().length, 81);
+  assert.ok(results.flat().every(t => !t.available));
+  assert.ok(performance.now() - start < 300);
+  await discover([{ id: "other" }]);
+  assert.equal(calls, 4);
+});
+
+test("saturated discovery waits fairly and a supervisor can replace stopped workers", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let hangs = false;
+  const discover = createTargetDiscovery(() => new Promise(resolve => {
+    if (!hangs) setTimeout(resolve, 15, true);
+  }), 0, 250);
+  const inventory = [1,2,3,4].map(id => ({ id: String(id) }));
+  const rows = await Promise.all([discover(inventory), discover([{ id: "next" }])]);
+  assert.ok(rows.flat().every(row => row.available));
+  hangs = true;
+  const waiting = discover(inventory);
+  await Promise.resolve();
+  discover.reset();
+  assert.ok((await waiting).every(row => !row.available));
+  hangs = false;
+  assert.ok((await discover(inventory)).every(row => row.available));
 });
