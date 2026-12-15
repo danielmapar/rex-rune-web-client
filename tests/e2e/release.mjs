@@ -61,6 +61,48 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await page.reload();
       await page.waitForSelector(".rr-pane-canvas");
     });
+    await step("Late zoom respects the sidebar and rejected pastes cannot submit a partial command", async () => {
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        window.sent = [];
+        app.transport.sendInput = (_, text) => { window.sent.push(text); return true; };
+        const rpc = app._rpc.bind(app);
+        app._rpc = (req, ...args) => {
+          if (req.method === "session.zoom_block") return new Promise(resolve => { window.finishZoom = resolve; });
+          if (req.method === "block.event" && req.payload.event?.type === "paste") {
+            return new Promise((resolve, reject) => { window.answerPaste = ok => ok ? resolve({}) : reject(Error("refused")); });
+          }
+          return rpc(req, ...args);
+        };
+        window.zoom = app._zoomBlock(app.focusedBlockId);
+        app.sidebarFilterInput.focus();
+      });
+      await page.keyboard.type("pro");
+      await page.evaluate(async () => { window.finishZoom({}); await window.zoom; });
+      await page.keyboard.type("d");
+      await press("Enter");
+      assert.equal(await page.evaluate(() => window.__rexRuneApp.sidebarFilterInput.value), "prod");
+      assert.deepEqual(await page.evaluate(() => window.sent), []);
+      await page.locator(".rr-pane-canvas").first().click();
+      for (const ok of [false, true]) {
+        await page.evaluate(() => {
+          const s = window.__rexRuneApp;
+          s._pasteIntoBlock(s.focusedBlockId, "example");
+        });
+        await page.keyboard.type("suffix");
+        await press("Enter");
+        assert.deepEqual(await page.evaluate(() => window.sent), []);
+        await page.evaluate(ok => window.answerPaste(ok), ok);
+        if (!ok) {
+          await page.getByRole("button", { name: "Review terminal" }).click();
+          assert.deepEqual(await page.evaluate(() => window.sent), []);
+        } else {
+          assert.equal(await page.evaluate(() => window.sent.join("")), "suffix\r");
+        }
+      }
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");

@@ -533,7 +533,7 @@ test("mouse motion cannot overflow an authentication refresh or release a stale 
   Object.assign(s, {
     config: { buffer: () => false }, cursorClock: { reset() {} }, _isCopyMode: () => false,
     panes: new Map([["p", pane]]), connState: "reconnecting", _utf8Enc: new TextEncoder(),
-    reauthBufferable: new Set(["p"]), reauthPoisoned: new Set(), reauthWarnedBlocks: new Set(),
+    reauthBufferable: new Set(["p"]), reauthPoisoned: new Set(),
     reauthInputQueue: new Map(), _markOperatorActivity() {}, _inputContext: () => ({ pane }),
     _toast() {}, _interruptInput: () => { warnings++; },
     transport: { sendInput: () => assert.fail("expired text must be discarded") },

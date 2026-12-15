@@ -297,8 +297,7 @@ export class ConfigController {
     const sourceValid = () => this.sources().includes(c) && c.version === version;
     const current = () => host._validInput(ctx) && host.windowFocused && sourceValid();
     const payload = { session_id: ctx.session, block_id: ctx.pane.blockId };
-    const pending = { queue: [], current, ctx, bytes: 0, failed: false };
-    this.pending = pending;
+    const pending = this.hold(ctx, current);
     let relay;
     try {
       if (key) {
@@ -321,13 +320,7 @@ export class ConfigController {
       // Rex owns client.key dispatch, including unhandled keys. Like the
       // native input queue, never send a second copy to the PTY.
       await c.slot._rpc({ method: key ? "client.key" : "client.action", payload }, 60000);
-      if (this.pending !== pending || pending.failed || !current()) return;
-      this.pending = null;
-      while (pending.queue.length && current()) {
-        const [data, follow] = pending.queue[0];
-        if (!host._sendPtyInput(ctx.pane.blockId, data, { follow })) break;
-        pending.queue.shift();
-      }
+      this.release(pending);
     } catch {
       host._toast("Rex action interrupted. Check the terminal before continuing.", "warn");
     } finally {
@@ -337,6 +330,22 @@ export class ConfigController {
         if (current() && host.modals) host.modals.openInterrupted(() => host._restoreTerminalFocus());
         else host._toast("Input discarded during Rex action. Check the command before continuing.", "warn");
       }
+    }
+  }
+
+  // Paste and key actions share one ordered queue per slot.
+  hold(ctx, current) {
+    return this.pending = { queue: [], current, ctx, bytes: 0, failed: false };
+  }
+
+  release(pending) {
+    if (this.pending !== pending) return;
+    this.pending = null;
+    if (pending.failed) return;
+    while (pending.queue.length && pending.current()) {
+      const [data, follow] = pending.queue[0];
+      if (!this.slot._sendPtyInput(pending.ctx.pane.blockId, data, { follow })) break;
+      pending.queue.shift();
     }
   }
 

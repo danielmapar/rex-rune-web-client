@@ -207,7 +207,6 @@ export class RexRuneWorkspace {
     this.idleReauthCycles = 0;
     this.reauthBufferable = new Set();
     this.reauthPoisoned = new Set();
-    this.reauthWarnedBlocks = new Set();
     this.reauthInputQueue = new Map();
     this.pendingClipboardReads = new Map();
     this._lastSubSig = "";
@@ -753,22 +752,13 @@ export class RexRuneWorkspace {
   }
 
   _clearReauthInputState({ warnIfDropped = false } = {}) {
-    if (warnIfDropped && this._isReauthBuffering(this.focusedBlockId) &&
-        (this.reauthPoisoned.has(this.focusedBlockId) || this.reauthInputQueue.has(this.focusedBlockId))) {
-      this._interruptInput(this.focusedBlockId);
-    }
-    if (warnIfDropped && this.reauthInputQueue.size > 0) {
-      let hadQueued = false;
-      for (const entry of this.reauthInputQueue.values()) {
-        if (entry.chunks.length > 0) { hadQueued = true; break; }
-      }
-      if (hadQueued) {
-        this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
-      }
+    if (warnIfDropped) {
+      const id = this.focusedBlockId;
+      if (this.reauthPoisoned.has(id) || this.reauthInputQueue.has(id)) this._interruptInput(id);
+      if (this.reauthInputQueue.size) this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
     }
     this.reauthBufferable.clear();
     this.reauthPoisoned.clear();
-    this.reauthWarnedBlocks.clear();
     this.reauthInputQueue.clear();
   }
 
@@ -776,13 +766,11 @@ export class RexRuneWorkspace {
     // Once ANY input for a pane is refused during a 4401 refresh (paste, overflow, or TTL expiry),
     // discard the pane's entire buffered queue AND refuse all further input (including Enter!)
     // until block.hydrated completes so a truncated command can NEVER execute!
+    if (this.reauthPoisoned.has(blockId)) return;
     this.reauthBufferable.delete(blockId);
     this.reauthPoisoned.add(blockId);
     this.reauthInputQueue.delete(blockId);
-    if (!this.reauthWarnedBlocks.has(blockId)) {
-      this.reauthWarnedBlocks.add(blockId);
-      this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
-    }
+    this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
   }
 
   _isReauthBuffering(blockId) {
@@ -836,7 +824,6 @@ export class RexRuneWorkspace {
   _flushReauthInput(blockId) {
     this.reauthBufferable.delete(blockId);
     const discarded = this.reauthPoisoned.delete(blockId);
-    this.reauthWarnedBlocks.delete(blockId);
     const entry = this.reauthInputQueue.get(blockId);
     this.reauthInputQueue.delete(blockId);
     if (discarded) return this._interruptInput(blockId);
@@ -1300,6 +1287,8 @@ export class RexRuneWorkspace {
         this.failedBlocks.set(bid, sanitizeDisplayText(msg.message || msg.code, "Stream closed"));
         this._updatePaneHeaders();
       }
+      if (this.config.pending?.ctx.pane.blockId === bid) this.config.discard(this.config.pending);
+      this._rejectInput(bid);
       this._toast(sanitizeDisplayText(msg.message || msg.code, "Terminal input rejected"), "warn");
     } else if (msg.type === "block.stream_error" || msg.type === "block.stream_closed") {
       const pane = this.panes.get(bid);
@@ -1309,7 +1298,6 @@ export class RexRuneWorkspace {
       }
       this.reauthBufferable.delete(bid);
       this.reauthPoisoned.delete(bid);
-      this.reauthWarnedBlocks.delete(bid);
       this.reauthInputQueue.delete(bid);
       this._expirePasteModal(bid);
       this.failedBlocks.set(
@@ -2265,7 +2253,7 @@ export class RexRuneWorkspace {
     this._updateDocumentTitle();
     this._emitAttentionSummary();
     if (
-      focusTerminal && !document.activeElement?.matches(".rr-find-input") &&
+      focusTerminal && !document.activeElement?.matches("input,textarea,select,[contenteditable],[role=textbox]") &&
       this.focusedBlockId &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
     ) {
@@ -4535,7 +4523,7 @@ export class RexRuneWorkspace {
     return this._isBlockVisible(blockId);
   }
 
-  _refusePaste(blockId) {
+  _rejectInput(blockId) {
     if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
     else this._interruptInput(blockId);
   }
@@ -4557,14 +4545,14 @@ export class RexRuneWorkspace {
       expectedWindow: this.activeWindowId,
       expectedPane: pane,
     };
-    if (!this._canDispatchPaste(guard)) return this._refusePaste(blockId);
+    if (!this._canDispatchPaste(guard)) return this._rejectInput(blockId);
     if (this.config.pending) return this.config.discard(this.config.pending);
     this.pendingClipboardReads.set(blockId, (this.pendingClipboardReads.get(blockId) || 0) + 1);
     try {
       const text = await navigator.clipboard.readText();
       // Revalidate active workspace, window, focus, pane identity & visibility after async clipboard read (R4-P1-02)!
       if (!this._canDispatchPaste(guard)) {
-        return this._refusePaste(blockId);
+        return this._rejectInput(blockId);
       }
       if (text && this._inputContext()) this._pasteIntoBlock(blockId, text, guard);
     } catch {
@@ -4597,7 +4585,7 @@ export class RexRuneWorkspace {
     } = {},
   ) {
     const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch };
-    if (!this._canDispatchPaste(guard)) return this._refusePaste(blockId);
+    if (!this._canDispatchPaste(guard)) return this._rejectInput(blockId);
     // A later Enter cannot safely submit a command missing its pasted text.
     if (this.config.pending) return this.config.discard(this.config.pending);
     const { text, stripped } = sanitizePasteText(rawText);
@@ -4605,38 +4593,32 @@ export class RexRuneWorkspace {
       if (stripped) this._toast("Blocked paste containing only unsafe control characters", "warn");
       return;
     }
-    const send = () => {
-      // Revalidate ALL target & visibility invariants right before dispatch (including after confirm modal!).
-      if (!this._canDispatchPaste(guard)) return;
+    const send = async () => {
+      const ctx = this._inputContext();
+      if (!ctx || !expectedSession || !this._canDispatchPaste(guard)) return this._rejectInput(blockId);
       if (this.config.pending) return this.config.discard(this.config.pending);
       this._markOperatorActivity();
-      const curPane = this.panes.get(blockId);
-      const bracketed = this.wasm && ((this.wasm.cursorAndModes(curPane.handle).modes & MODE_BRACKETED_PASTE) !== 0);
-      if (expectedSession) {
-        this._rpc(rexRpc.blockPaste(expectedSession, blockId, text)).catch((err) => {
-          // If an in-flight paste failed across a 4401 refresh, poison the pane's refresh buffer so
-          // a subsequent Enter cannot execute a half-typed command!
-          if (this._isReauthBuffering(blockId)) {
-            this._poisonReauthBuffer(blockId);
-          }
-          // Only fall back to raw PTY bytes when gateway explicitly rejects block.event paste!
-          // NEVER fall back on timeout/unconfirmed errors to prevent double-pasting!
-          if (!err?.unconfirmed && (err?.code === "method_not_allowed" || err?.code === "unsupported")) {
-            if (this._canDispatchPaste(guard)) {
-              // Re-read current DEC ?2004 bracketed paste mode live immediately before fallback dispatch (S4-R5-P2-04)!
-              const livePane = this.panes.get(blockId);
-              const liveBracketed = Boolean(
-                livePane && this.wasm && ((this.wasm.cursorAndModes(livePane.handle).modes & MODE_BRACKETED_PASTE) !== 0),
-              );
-              this._sendPtyInput(blockId, liveBracketed ? `\x1b[200~${text}\x1b[201~` : text);
-            }
-          } else {
-            this._toast(`Paste failed: ${err?.message || "unconfirmed"}`, "warn");
-          }
-        });
-      } else {
-        this._sendPtyInput(blockId, bracketed ? `\x1b[200~${text}\x1b[201~` : text);
+      const current = () => this._validInput(ctx) && this._canDispatchPaste(guard);
+      const pending = this.config.hold(ctx, current);
+      try {
+        await this._rpc(rexRpc.blockPaste(expectedSession, blockId, text));
+      } catch (err) {
+        // Raw bytes are safe only after an explicit unsupported response.
+        // A timeout or lost reply may already have applied the paste.
+        if (this.config.pending !== pending) {
+          if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
+          return;
+        }
+        if (current() && !err?.unconfirmed && ["method_not_allowed", "unsupported"].includes(err?.code)) {
+          const bracketed = this.wasm.cursorAndModes(ctx.pane.handle).modes & MODE_BRACKETED_PASTE;
+          pending.queue.unshift([bracketed ? `\x1b[200~${text}\x1b[201~` : text, true]);
+        } else {
+          pending.failed = true;
+          this._toast("Paste failed. Check the terminal before continuing.", "warn");
+        }
       }
+      this.config.release(pending);
+      if (pending.failed || pending.queue.length) this._rejectInput(blockId);
     };
     if (stripped || (this.settings.confirmPaste && needsPasteConfirm(text, stripped))) {
       const lines = text.split(/\r?\n/).length;
@@ -5034,7 +5016,6 @@ export class RexRuneWorkspace {
   _disposePane(blockId) {
     this.reauthBufferable.delete(blockId);
     this.reauthPoisoned.delete(blockId);
-    this.reauthWarnedBlocks.delete(blockId);
     this.reauthInputQueue.delete(blockId);
     const pane = this.panes.get(blockId);
     if (!pane) return;
