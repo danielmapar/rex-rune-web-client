@@ -131,6 +131,8 @@ server.on("upgrade", (req, socket) => {
             { keys: ["ctrl+j"], action: "client.mode.enter", args: { name: "jobs", once: true } },
             { keys: ["r"], mode: "jobs", action: "check" },
             { keys: ["ctrl+h"], action: "client.key.forward" },
+            { keys: ["ctrl+b", "x"], action: "client.settings" },
+            { keys: ["ctrl+g"], action: "client.settings" },
             { keys: ["super+c"], action: "client.settings" },
             { keys: ["shift+ctrl+1"], action: "client.settings" },
           ] : [{ keys: ["ctrl+j"], action: "client.settings", source: "this computer" }];

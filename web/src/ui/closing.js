@@ -98,6 +98,7 @@ export async function transferTab(slot, session, windowId, target, follow = true
   if (slot.serverInfo.apiRevision < 22) return slot._toast(TRANSFER_REQUIREMENT, "warn");
   if (!target || !windowId || target === session) return;
   const gen = slot.connGen;
+  const pinned = slot.pinned.has(windowId);
   const index = getSessionWindows(slot.views.get(session)).findIndex(w => getWindowId(w) === windowId);
   if (index < 0) return;
   const current = () => !slot.slotClosed && gen === slot.connGen;
@@ -106,7 +107,7 @@ export async function transferTab(slot, session, windowId, target, follow = true
     if (!current()) return;
     await Promise.all([refreshSource(slot, session, gen), slot._refreshSessionView(target, gen)]);
     if (!current()) return;
-    if (slot.pinned.has(windowId)) slot.pinned.set(windowId, target);
+    if (pinned || slot.pinned.has(windowId)) slot.pinned.set(windowId, target);
     if (follow) {
       slot.activeSessionId = target;
       slot.activeWindowId = windowId;

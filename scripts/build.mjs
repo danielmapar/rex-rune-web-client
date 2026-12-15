@@ -50,9 +50,16 @@ try {
     const text = fs.readFileSync(src, "utf8");
     if (rel !== "renderer-webgl2.js") return text;
     // esbuild treats the two embedded GLSL shaders as opaque strings.
-    // Strip shader comments and indentation while preserving line numbers.
+    // Keep uniform names (also used by JS), and give internal varyings
+    // the same short names across the linked vertex and fragment stages.
+    const symbols = new Map();
+    function shortName(name) {
+      if (!symbols.has(name)) symbols.set(name, "rr" + symbols.size);
+      return symbols.get(name);
+    }
     return text.replace(/`#version 300 es[^`]*`/g, shader =>
-      shader.split("\n").map(line => line.split("//", 1)[0].trim()).join("\n"));
+      shader.split("\n").map(line => line.split("//", 1)[0].trim()).join("\n")
+        .replace(/\b(?:v[A-Z]\w*|is[A-Z]\w*|encodedColor|resolveColor|styleBits|drawable)\b/g, shortName));
   }
 
   for (const [src, rel] of filesToCopy) {

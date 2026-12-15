@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fontOptions, blinkPeriod } from "../../dist/appearance.js";
 import { loadRexRuneWasm, MODE_CURSOR_STEADY } from "../../dist/wasm-bridge.js";
-import { closePolicy, CloseHistory, refreshSource } from "../../dist/ui/closing.js";
+import { closePolicy, CloseHistory, refreshSource, transferTab } from "../../dist/ui/closing.js";
 import { allowedCall, scopedArgs, parseConfig, ConfigController } from "../../dist/ui/config.js";
 
 test("legacy styles and installed weights apply to normal and bold variants", () => {
@@ -257,4 +257,55 @@ test("last tab refresh accepts a removed source but propagates a real view error
   await assert.rejects(refreshSource(slot, "old", 3), /view unavailable/);
   await refreshSource(slot, "old", 2);
   assert.equal(slot.sessionListSeq, 2);
+});
+
+test("initial read can be retried and failed reload preserves bindings until disconnect", async () => {
+  let fail = true;
+  const config = new ConfigController({
+    options: { configTargets: ["pc"], localTargetId: "pc" }, selectedTargetId: "pc", connState: "connected",
+    slots: {}, _rpc: async () => {
+      if (fail) throw Error("unavailable");
+      return { bindings: [{ keys: ["ctrl+g"], action: "client.settings" }] };
+    },
+  });
+  await config.read();
+  assert.equal(config.value, null);
+  const reload = config.commands().find(c => c.label.startsWith("Reload"));
+  fail = false;
+  await reload.action();
+  const valid = config.value;
+  assert.equal(valid.bindings[0].action, "client.settings");
+  fail = true;
+  await config.read(true);
+  assert.equal(config.value, valid);
+  config.reset();
+  assert.equal(config.value, null);
+});
+
+test("a source view update before transfer response cannot prune the moving pin", async () => {
+  const slot = {
+    serverInfo: { apiRevision: 41 }, connGen: 1, pinned: new Map([["w","source"]]),
+    views: new Map([["source", { windows: [{ window_id: "w" }] }]]),
+    _rpc: async () => { slot.views.delete("source"); slot.pinned.delete("w"); },
+    _refreshSessionView: async () => {}, _ensureActiveSelection() {}, _renderAll() {}, _syncSubscriptions() {},
+  };
+  await transferTab(slot, "source", "w", "destination", false);
+  assert.equal(slot.pinned.get("w"), "destination");
+});
+
+test("failed action with buffered input stops typing for operator review", async () => {
+  const ctx = { session: "s", pane: { blockId: "b" } };
+  const call = Promise.withResolvers();
+  let modal;
+  const config = new ConfigController({
+    options: { localTargetId: "pc" }, selectedTargetId: "pc", connState: "connected", windowFocused: true,
+    _inputContext: () => ctx, _validInput: () => true, _rpc: () => call.promise, _toast() {},
+    modals: { openConfirm: opts => { modal = opts; } },
+  });
+  config.value = parseConfig({ bindings: [] });
+  const running = config.run(config, "test");
+  config.buffer("b", "prefix", true);
+  call.reject(Error("interrupted"));
+  await running;
+  assert.match(modal.message, /Input discarded/);
 });

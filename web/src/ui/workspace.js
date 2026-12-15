@@ -538,7 +538,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _sendVirtualKey(ev) {
+  _sendVirtualKey(ev, resolveBinding = true) {
     const ctx = this._inputContext();
     if (!ctx || !ev.key || ["Control", "Shift", "Meta", "Alt", "Unidentified", "Dead"].includes(ev.key)) return false;
     const { pane } = ctx;
@@ -572,7 +572,7 @@ export class RexRuneWorkspace {
       code: ev.code, metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
       getModifierState: name => ev.getModifierState?.(name),
     };
-    if (this.options.configTargets && this.config.key(event) === true) {
+    if (resolveBinding && this.options.configTargets && this.config.key(event) === true) {
       this.input.clearWord();
       this.keyBar.resetModifiers(true);
       this._scheduleChromeRender();
@@ -4810,7 +4810,10 @@ export class RexRuneWorkspace {
       return;
     }
 
-    const configured = this.options.configTargets && this._inputContext() && this.config.key(ev);
+    // Workspace actions (including New Tab) remain available without a
+    // mounted pane. Sticky modifiers are combined once by _sendVirtualKey.
+    const configured = this.options.configTargets && !this.keyBar.hasModifiers() && !document.hidden &&
+      !activeEl?.isContentEditable ? this.config.key(ev) : undefined;
     if (configured === true) {
       ev.preventDefault();
       ev.stopPropagation();

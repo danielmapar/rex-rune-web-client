@@ -123,6 +123,11 @@ export class ConfigController {
     clearTimeout(this.timer);
   }
 
+  approved() {
+    const targets = this.slot.options.configTargets;
+    return Array.isArray(targets) && targets.includes(this.slot.selectedTargetId);
+  }
+
   async read(reload = false) {
     const s = this.slot;
     if (this.loading) {
@@ -130,8 +135,7 @@ export class ConfigController {
       this.reload ||= reload;
       return;
     }
-    if (!Array.isArray(s.options.configTargets) ||
-        !s.options.configTargets.includes(s.selectedTargetId) || s.connState !== "connected") return;
+    if (!this.approved() || s.connState !== "connected") return;
     this.loading = true;
     const id = ++this.version;
     const owner = this.owner();
@@ -145,7 +149,7 @@ export class ConfigController {
       if (reload) s.slots.selected?._toast("Reloaded " + owner + "’s Rex config.");
     } catch {
       if (this.version === id) {
-        this.value = null;
+        // Preserve the last valid map until a successful read or disconnect.
         s.slots.selected?._toast("Could not load " + owner + "’s Rex config.", "warn");
       }
     } finally {
@@ -168,22 +172,23 @@ export class ConfigController {
     return this.local() ? "this computer" : this.slot.hostLabel();
   }
 
-  sources() {
+  sources(includeUnloaded = false) {
     const s = this.slot;
     const home = !this.local() && s.settings.shareConfig !== false &&
-      s.slots.items.find(other => other.config.local() && other.config.value);
-    return [home?.config, this].filter(c => c?.value && c.slot.connState === "connected" && !c.slot.slotClosed);
+      s.slots.items.find(other => other.config.local() && (other.config.value || includeUnloaded));
+    return [home?.config, this].filter(c => (c?.value || (includeUnloaded && c?.approved())) && c.slot.connState === "connected" && !c.slot.slotClosed);
   }
 
   commands() {
     const items = [];
-    for (const c of this.sources()) {
+    for (const c of this.sources(true)) {
       const seen = new Set();
       const name = c.owner() + "’s";
       const category = c.local() ? "This computer" : c.owner();
       const value = c.value;
-      const valid = () => this.sources().includes(c) && c.value === value;
+      const valid = () => this.sources(true).includes(c) && c.value === value;
       items.push({ category, label: "Reload " + name + " Rex config", action: () => valid() && c.read(true) });
+      if (!value) continue;
       if (value.path) items.push({ category, label: "Copy " + name + " config file path", action: async () => {
         if (!valid()) return;
         const ok = await this.slot._writeClipboard(value.path);
@@ -295,7 +300,13 @@ export class ConfigController {
     } finally {
       if (this.pending === pending) this.pending = null;
       if (relay && c.relay === relay) c.relay = null;
-      if (pending.queue.length && !host.slotClosed) host._toast("Input discarded during Rex action. Check the command before continuing.", "warn");
+      if ((pending.failed || pending.queue.length) && !host.slotClosed) {
+        const message = "Input discarded during Rex action. Check the command before continuing.";
+        if (current() && host.modals) {
+          host.modals.openConfirm({ title: "Input interrupted", message, danger: false,
+            confirmLabel: "Review terminal", cancelLabel: "Dismiss", onClose: () => host._restoreTerminalFocus() });
+        } else host._toast(message, "warn");
+      }
     }
   }
 

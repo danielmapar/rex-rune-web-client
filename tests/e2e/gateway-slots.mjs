@@ -45,6 +45,11 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       window.typed = [];
       window.__rexRuneApp.slots.selected.transport.sendInput = (_, text) => { window.typed.push(text); return true; };
     });
+    // A failed sequence must forward the tail without looking it up
+    // again as a standalone shortcut or starting a second sequence.
+    for (const key of ["b", "g", "b", "b"]) await page.keyboard.press("Control+" + key);
+    await page.waitForFunction(() => window.typed.join("") === "\x07\x02");
+    await page.evaluate(() => { window.typed = []; });
     await page.keyboard.press("Control+c");
     await page.waitForFunction(() => window.typed.join("") === "\x03");
     await page.evaluate(() => { window.typed = []; });

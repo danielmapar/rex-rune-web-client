@@ -181,7 +181,7 @@ export class TerminalInput {
       !this.composition?.origin && !origin.copy && ev.target === this.sink;
     // Allow the OS to edit the first character normally even with custom repeat.
     if (!predict) {
-      if (!app._sendVirtualKey(ev)) {
+      if (!app._sendVirtualKey(ev, sticky)) {
         this.stopRepeat();
         if (printable && app.keyBar.mods.ctrl && !ev.metaKey) ev.preventDefault();
         return;
@@ -197,7 +197,7 @@ export class TerminalInput {
         (letter && !s.repeatHeldLetters) || !app._validInput(origin)) return;
     const tick = () => {
       if (this.held !== code || !app._validInput(origin)) return this.stopRepeat();
-      const sent = predict ? this.applyWord(this.word + ev.key, origin) : app._sendVirtualKey(ev);
+      const sent = predict ? this.applyWord(this.word + ev.key, origin) : app._sendVirtualKey(ev, sticky);
       if (!sent) return this.stopRepeat();
       if (this.held) this.repeatTimer = setTimeout(tick, Math.max(25, s.keyRepeatIntervalMs));
     };

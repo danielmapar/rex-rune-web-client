@@ -113,7 +113,12 @@ export async function releaseWorkflows(browser, port, step, axe) {
           app.renderFrame(app.cursorClock.start + 300);
           if (!pane.cursorEl.hidden) return false;
           const before = performance.now();
-          app._sendPtyInput(pane.blockId, "x");
+          const requestFrame = app.slots.requestFrame;
+          let scheduled = false;
+          app.slots.requestFrame = () => { scheduled = true; requestFrame.call(app.slots); };
+          try { app._sendPtyInput(pane.blockId, "x"); }
+          finally { app.slots.requestFrame = requestFrame; }
+          if (!scheduled) return false;
           // Check the frame immediately following the reset without letting
           // a busy runner jump over the entire 200 ms visible half-cycle.
           app.renderFrame(app.cursorClock.start + 1);
@@ -160,6 +165,19 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await page.getByRole("button", { name: "Close tab", exact: true }).last().click();
       await page.waitForFunction(() => window.__rexRuneApp.transport._sessions()[0].windows.length === 0);
       assert.deepEqual(await page.evaluate(() => [window.__rexRuneApp.undoAvailable, window.__rexRuneApp.transport.undoStack.length]), [false, 0]);
+    });
+    await page.evaluate(async () => {
+      const s = window.__rexRuneApp;
+      const { parseConfig } = await import("/web/src/ui/config.js");
+      s.options.configTargets = [s.selectedTargetId];
+      s.config.value = parseConfig({ bindings: [{ keys: ["ctrl+g"], action: "client.tab.new" }] });
+    });
+    await page.keyboard.press("Control+g");
+    await page.waitForFunction(() => window.__rexRuneApp.transport._sessions()[0].windows.length === 1);
+    await page.evaluate(() => {
+      const s = window.__rexRuneApp;
+      s.config.reset();
+      delete s.options.configTargets;
     });
     await revisions(page, step);
     await step("Active workspace detects a verified update without opening Settings", async () => {
