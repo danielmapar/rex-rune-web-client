@@ -127,7 +127,7 @@ export class Canvas2DTerminalRenderer {
   }
 
   fitToContainer(cssWidth, cssHeight) {
-    this._measure();
+    this.syncDpr();
     this.panX = 0;
     this.panY = 0;
     const pad = this.paddingPx;
@@ -138,7 +138,7 @@ export class Canvas2DTerminalRenderer {
   }
 
   resizeCanvas(cssWidth, cssHeight, cols, rows) {
-    this._measure();
+    this.syncDpr();
     this.cols = Math.max(1, Math.min(1000, cols));
     this.rows = Math.max(1, Math.min(500, rows));
     const physW = Math.max(1, Math.round(cssWidth * this.dpr));

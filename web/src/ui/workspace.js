@@ -558,8 +558,7 @@ export class RexRuneWorkspace {
         this._resetInput();
         const yanked = this.wasm.takeCopyYank(pane.handle);
         if (yanked) {
-          this._writeClipboard(yanked);
-          this._toast(`Yanked ${yanked.length} chars`, "info");
+          void this._copyText(yanked, "Yanked");
         }
       } else if (act === COPY_ACT_SEARCH_FWD || act === COPY_ACT_SEARCH_BWD) {
         this._openFindBar(pane.blockId, { copySearch: true, forward: act === COPY_ACT_SEARCH_FWD });
@@ -4163,7 +4162,8 @@ export class RexRuneWorkspace {
         }
       }
       await this._refreshSessionView(sessionId);
-      this.activeWindowId = keepWindowId;
+      if (gen !== this.connGen || this.slotClosed) return;
+      if (sessionId === this.activeSessionId) this.activeWindowId = keepWindowId;
       this._pruneOrphanPanes();
       this._renderAll();
       this._syncSubscriptions();
@@ -4462,8 +4462,7 @@ export class RexRuneWorkspace {
     if (!pane || !this.wasm) return false;
     const text = this.wasm.selectedText(pane.handle);
     if (!text) return false;
-    this._writeClipboard(text);
-    this._toast(`Copied ${text.length} chars`, "info");
+    void this._copyText(text, "Copied");
     return true;
   }
 
@@ -4658,6 +4657,11 @@ export class RexRuneWorkspace {
       );
     }
     return false;
+  }
+
+  async _copyText(text, label) {
+    const ok = await this._writeClipboard(text);
+    if (!this.slotClosed) this._toast(ok ? `${label} ${text.length} chars` : "Clipboard unavailable", ok ? "info" : "warn");
   }
 
   async _writeClipboard(text) {

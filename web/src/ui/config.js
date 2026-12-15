@@ -49,6 +49,7 @@ export function allowedCall(method, args, allowed) {
 export function scopedArgs(args, ctx) {
   if (args == null) return true;
   if (typeof args !== "object" || Array.isArray(args)) return false;
+  const scopeIds = { session: ctx?.session, window: ctx?.win, block: ctx?.pane?.blockId, anchor: ctx?.pane?.blockId };
   let budget = 65536;
   function check(value, depth) {
     if (depth > 12 || --budget < 0) return false;
@@ -57,9 +58,9 @@ export function scopedArgs(args, ctx) {
     for (const key of Object.keys(value)) {
       const item = value[key];
       if ((budget -= key.length) < 0 || ["__proto__", "prototype", "constructor"].includes(key)) return false;
-      const scope = /(session|window|block)_id(s?)$/i.exec(key);
+      const scope = /(session|window|block|anchor|layer)_id(s?)$/i.exec(key);
       if (scope) {
-        const expected = { session: ctx.session, window: ctx.win, block: ctx.pane.blockId }[scope[1].toLowerCase()];
+        const expected = scopeIds[scope[1].toLowerCase()];
         // Never forward a bulk selector. An empty list can mean every pane.
         if (!expected || (scope[2] ? !Array.isArray(item) || item.length !== 1 || item[0] !== expected : item !== expected)) return false;
       }
@@ -81,7 +82,7 @@ export class ConfigController {
     this.version++;
     this.pending = null;
     this.relay = null;
-    this.loading = false;
+    this.loading = this.reread = this.reload = false;
     this.value = null;
     this.clearMode();
   }
@@ -94,7 +95,12 @@ export class ConfigController {
 
   async read(reload = false) {
     const s = this.slot;
-    if (this.loading || !Array.isArray(s.options.configTargets) ||
+    if (this.loading) {
+      this.reread = true;
+      this.reload ||= reload;
+      return;
+    }
+    if (!Array.isArray(s.options.configTargets) ||
         !s.options.configTargets.includes(s.selectedTargetId) || s.connState !== "connected") return;
     this.loading = true;
     const id = ++this.version;
@@ -113,7 +119,14 @@ export class ConfigController {
         s.slots.selected?._toast("Could not load " + owner + "’s Rex config.", "warn");
       }
     } finally {
-      if (this.version === id) this.loading = false;
+      if (this.version === id) {
+        this.loading = false;
+        if (this.reread) {
+          const again = this.reload;
+          this.reread = this.reload = false;
+          await this.read(again);
+        }
+      }
     }
   }
 
@@ -217,9 +230,9 @@ export class ConfigController {
     let relay;
     try {
       if (key) {
-        const name = key.key.toLowerCase();
-        payload.key = { key: name.length === 1 ? "key_" + name : name,
-          mods: eventToChord(key).split("+").slice(0, -1).join("+"), text: "", action: "press" };
+        const code = (key.code || "Unidentified").replace(/([a-z])([A-Z0-9])/g, "$1_$2").toLowerCase();
+        const mods = [key.shiftKey && "shift", key.ctrlKey && "ctrl", key.altKey && "alt", key.metaKey && "super"];
+        payload.key = { key: code, mods: mods.filter(Boolean).join("+"), text: "", action: "press" };
       } else {
         Object.assign(payload, { action, args, origin: "key" });
         if (c !== this) {
@@ -233,14 +246,17 @@ export class ConfigController {
       await c.slot._rpc({ method: key ? "client.key" : "client.action", payload }, 60000);
       if (this.pending !== pending || pending.failed || !current()) return;
       this.pending = null;
-      for (const [data, follow] of pending.queue) {
-        if (!current() || !host._sendPtyInput(ctx.pane.blockId, data, { follow })) break;
+      while (pending.queue.length && current()) {
+        const [data, follow] = pending.queue[0];
+        if (!host._sendPtyInput(ctx.pane.blockId, data, { follow })) break;
+        pending.queue.shift();
       }
     } catch {
       host._toast("Rex action interrupted. Check the terminal before continuing.", "warn");
     } finally {
       if (this.pending === pending) this.pending = null;
       if (relay && c.relay === relay) c.relay = null;
+      if (pending.queue.length && !host.slotClosed) host._toast("Input discarded during Rex action. Check the command before continuing.", "warn");
     }
   }
 
@@ -262,9 +278,11 @@ export class ConfigController {
   async requested({ call_id, server, method, args }) {
     const r = this.relay;
     if (!this.local() || !this.value || typeof call_id !== "string" || !call_id || call_id.length > 256) return;
-    const version = this.version;
+    // A config refresh can invalidate the action without closing its socket.
+    // Complete the call on that socket, never on a replacement connection.
+    const generation = this.slot.connGen;
     const reply = payload => {
-      if (version === this.version) return this.slot._rpc({ method: "client.reply", payload: { call_id, ...payload } }, 8000).catch(() => {});
+      if (!this.slot.slotClosed && generation === this.slot.connGen) return this.slot._rpc({ method: "client.reply", payload: { call_id, ...payload } }, 8000).catch(() => {});
     };
     if (!r || !r.current() || server !== r.id || r.busy || r.seen.size >= 64 || r.seen.has(call_id) ||
         !allowedCall(method, args, r.host.options.relayMethods || []) || !scopedArgs(args, r.ctx)) {
@@ -275,6 +293,7 @@ export class ConfigController {
     try {
       const result = await r.host._rpc({ method, payload: args ?? {} }, 8000);
       if (r.current() && this.relay === r) await reply({ result });
+      else await reply({ error: { code: "cancelled", message: "Action context changed" } });
     } catch {
       await reply({ error: { code: "failed", message: "Host call failed or timed out and may have run" } });
     } finally {

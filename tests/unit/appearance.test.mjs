@@ -97,3 +97,87 @@ test("relay limits argument size and scope, input overflow discards the entire p
   assert.deepEqual(c.pending.queue, []);
   assert.ok(c.pending.failed);
 });
+
+test("a stale relay replies with cancellation, never releases queued input and warns the operator", async () => {
+  const commands = [], warnings = [];
+  const hostCall = Promise.withResolvers(), action = Promise.withResolvers();
+  const ctx = { session: "s", win: "w", pane: { blockId: "b" } };
+  const slots = { items: [] };
+  const local = new ConfigController({
+    selectedTargetId: "pc", connState: "connected", connGen: 1, options: { localTargetId: "pc" },
+    _rpc: async d => {
+      commands.push(d);
+      if (d.method === "client.action") return action.promise;
+    },
+  });
+  const host = new ConfigController({
+    slots, selectedTargetId: "host", connState: "connected", windowFocused: true, settings: {},
+    options: { localTargetId: "pc", relayMethods: ["session.list", "session.new_split"] },
+    _inputContext: () => ctx, _validInput: () => current, hostLabel: () => "test",
+    _toast: warning => warnings.push(warning), _sendPtyInput: () => assert.fail("stale input sent"),
+    _rpc: d => { assert.equal(d.method, "session.list"); return hostCall.promise; },
+  });
+  slots.items.push({ config: local }, { config: host });
+  local.value = parseConfig({ bindings: [] });
+  let current = true;
+  const done = host.run(local, "probe");
+  const server = local.relay.id;
+  assert.ok(scopedArgs({ session_id: "s", anchor_id: "b" }, ctx));
+  await local.requested({ call_id: "1", server, method: "session.new_split", args: { session_id: "s", anchor_id: "other" } });
+  assert.equal(commands.at(-1).payload.error.code, "refused");
+  const waiting = local.requested({ call_id: "2", server, method: "session.list" });
+  host.buffer("b", "partial", true);
+  current = false;
+  hostCall.resolve({ confidential: true });
+  await waiting;
+  assert.equal(commands.at(-1).method, "client.reply");
+  assert.equal(commands.at(-1).payload.error.code, "cancelled");
+  assert.ok(!("result" in commands.at(-1).payload));
+  action.resolve();
+  await done;
+  assert.match(warnings.join(" "), /Input discarded/);
+  assert.equal(host.pending, null);
+});
+
+test("changes during a keymap read coalesce and load the latest bindings", async () => {
+  const first = Promise.withResolvers();
+  let requests = 0;
+  const config = new ConfigController({
+    selectedTargetId: "pc", options: { localTargetId: "pc", configTargets: ["pc"] }, connState: "connected", slots: {},
+    _rpc: async () => ++requests === 1 ? first.promise : { bindings: [{ keys: ["ctrl+a"], action: "latest" }] },
+  });
+  const ready = config.read();
+  await config.read();
+  await config.read();
+  first.resolve({ bindings: [] });
+  await ready;
+  assert.equal(requests, 2);
+  assert.equal(config.value.bindings[0].action, "latest");
+});
+
+test("closing other tabs on a background session leaves the active tab alone", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  let confirm;
+  const slot = {
+    activeSessionId: "visible", activeWindowId: "front",
+    views: new Map([["other", { windows: [{ window_id: "kept" }, { window_id: "closed" }] }]]),
+    history: {
+      request: (_sid, _ids, opts) => { confirm = opts.onConfirm; },
+      close: async desc => assert.equal(desc.payload.window_id, "closed"),
+    },
+    _refreshSessionView() {}, _pruneOrphanPanes() {}, _renderAll() {}, _syncSubscriptions() {}, _toast() {},
+  };
+  RexRuneWorkspace.prototype._requestCloseOtherWindows.call(slot, "other", "kept", "Shell");
+  await confirm();
+  assert.equal(slot.activeWindowId, "front");
+});
+
+test("a failed clipboard write never claims copy or yank succeeded", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  for (const label of ["Copied", "Yanked"]) {
+    const messages = [];
+    const slot = { _writeClipboard: async () => false, _toast: (...args) => messages.push(args) };
+    await RexRuneWorkspace.prototype._copyText.call(slot, "text", label);
+    assert.deepEqual(messages, [["Clipboard unavailable", "warn"]]);
+  }
+});

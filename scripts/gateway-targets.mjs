@@ -59,7 +59,17 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     const hit = cache.get(key);
     if (hit && performance.now() < hit.expires) return hit.available;
     cache.delete(key);
-    if (pending.has(key)) return pending.get(key).result;
+    const owner = pending.get(key);
+    if (owner) {
+      if (owner.deadline >= deadline) return owner.result;
+      const epoch = generation;
+      return owner.result.then(available => {
+        if (!available && owner.signal.aborted && epoch === generation && performance.now() < deadline) {
+          return lookup(target, deadline);
+        }
+        return available;
+      });
+    }
     if (queue.size >= MAX_WAITING) return false;
     const controller = new AbortController();
     const { promise: result, resolve } = Promise.withResolvers();

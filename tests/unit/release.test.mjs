@@ -258,3 +258,24 @@ test("reset stops workers from probing the remainder of the old inventory", asyn
   assert.ok((await result).every(item => !item.available));
   assert.equal(calls, 4);
 });
+
+test("later callers retry an expired shared probe within their own deadline", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0, calls = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const discover = createTargetDiscovery((_, signal) => {
+    if (++calls > 1) return true;
+    return new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
+  }, 0, 40);
+  const inventory = [{ id: "host" }];
+  const older = discover(inventory);
+  await Promise.resolve();
+  now = 25;
+  const newer = discover(inventory);
+  now = 40;
+  t.mock.timers.tick(40);
+  assert.equal((await older)[0].available, false);
+  assert.equal((await newer)[0].available, true);
+  assert.equal(calls, 2);
+});

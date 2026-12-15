@@ -63,7 +63,8 @@ AllowAgentForwarding no
     (base / "ssh").chmod(0o700)
     processes = []
     try:
-        rex = sp.Popen(["rex", "server", "run", "--no-fs", "--restore=false"], stderr=sp.DEVNULL)
+        rex = sp.Popen(["rex", "server", "run", "--no-fs", "--restore=false"], stderr=sp.DEVNULL,
+                       env={**os.environ, "REX_CONFIG": str(Path(__file__).with_name("init.lua").resolve())})
         processes.append(rex)
         wait_for(rex, (Path.home() / ".local/state/rex/run/server.sock").exists)
         direct = status()
@@ -78,6 +79,7 @@ AllowAgentForwarding no
         forwarded = status("--server", "unix://" + str(dest))
         assert direct["instance_id"] == forwarded["instance_id"]
         sp.run(["node", "tests/integration/server.mjs"], timeout=45, check=True)
+        sp.run(["node", "tests/integration/control.mjs"], timeout=25, check=True)
         assert dest.stat().st_mode & 0o077 == 0
         # Confirm a different user cannot connect, even with the path.
         sp.run([sys.executable, "-c", """
