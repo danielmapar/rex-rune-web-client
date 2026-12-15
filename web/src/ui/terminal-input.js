@@ -58,8 +58,11 @@ export class TerminalInput {
   }
 
   edit(key) {
-    return this.app._sendVirtualKey(key.startsWith("Ctrl+")
-      ? { key: key.slice(-1).toLowerCase(), ctrlKey: true, shortcut: true } : { key });
+    // Word and line deletion are IME editing operations, not shortcuts.
+    if (key.startsWith("Ctrl+")) {
+      return this.app._sendVirtualKey({ key: key.slice(-1).toLowerCase(), ctrlKey: true, shortcut: true }, false);
+    }
+    return this.app._sendVirtualKey({ key });
   }
 
   before(ev) {
@@ -128,7 +131,7 @@ export class TerminalInput {
     }
     // Keep only the current word when predictions are requested. A replacement
     // edits that word, never text preceding it or a different terminal's line.
-    if (app.settings.autocorrect && !origin.copy && !app.keyBar.hasModifiers() && !app.config.inSequence() && value) {
+    if (app.settings.autocorrect && !origin.copy && !app.keyBar.hasModifiers() && !app.config.routesText(data) && value) {
       this.applyWord(value, origin);
     } else {
       this.clearWord();

@@ -142,6 +142,8 @@ server.on("upgrade", (req, socket) => {
             actions: [{ kind: "lua", name: "check", title: "Check build" }],
             modes: local ? [{ name: "jobs", exclusive: true }] : [],
           } });
+        } else if (msg.method === "client.key") {
+          connection.keyId = msg.id;
         } else if (msg.method === "client.action") {
           connection.actionId = msg.id;
         } else if (msg.method === "server.version") {
@@ -1229,10 +1231,12 @@ async function runDesktopSuites() {
       const original = slot.settings.fontWeight;
       slot._updateSettings({ fontWeight: 500 });
       slot.fitAllVisiblePanes();
-      const result = [pane.renderer.weight, pane.cols, pane.rows, pane.remoteCols, pane.remoteRows];
+      slot.renderFrame();
+      slot.fitAllVisiblePanes();
+      const result = [pane.renderer.weight, pane.cols, pane.rows, pane.remoteCols, pane.remoteRows, pane.dirty];
       slot._updateSettings({ fontWeight: original });
       return result;
-    }), [500, 50, 46, 50, 46]);
+    }), [500, 50, 46, 50, 46, false]);
     await panPage.setViewportSize({ width: 820, height: 500 });
     await panPage.waitForTimeout(80);
     const shrinkAndVisibleShell = await panPage.evaluate(() => {

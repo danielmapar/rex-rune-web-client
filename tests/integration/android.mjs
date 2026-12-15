@@ -108,6 +108,8 @@ try {
     s.options.configTargets = [s.selectedTargetId];
     s.config.value = parseConfig({
       bindings: [
+        { keys: ["ctrl+w"], action: "client.settings" },
+        { keys: ["`", "x"], action: "client.mode.enter", args: { name: "jobs" } },
         { keys: ["ctrl+b", "x"], action: "client.mode.enter", args: { name: "jobs" } },
         { mode: "jobs", keys: ["r"], action: "client.mode.exit" },
       ],
@@ -118,6 +120,8 @@ try {
   });
   await tap(page.locator('[data-rr-kb="ctrl"]:visible'));
   for (const text of ["b", "x", "z"]) await client.send("Input.insertText", { text });
+  assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.at(-1)?.name), "jobs");
+  for (const text of ["r", "`", "x"]) await client.send("Input.insertText", { text });
   assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.at(-1)?.name), "jobs");
   for (const text of ["r", "q"]) await client.send("Input.insertText", { text });
   assert.deepEqual(await page.evaluate(() => window.typed), ["q"]);

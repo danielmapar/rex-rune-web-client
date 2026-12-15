@@ -42,14 +42,15 @@ function chords(ev) {
   const encode = (k, shift) => [ev.ctrlKey && "ctrl", ev.altKey && "alt", shift && "shift", ev.metaKey && "super", k].filter(Boolean).join("+");
   const code = keyCode(ev);
   const physicalKey = code ? [encode("[" + code.toLowerCase() + "]", ev.shiftKey)] : [];
-  // Keep text entry logical, with a physical shortcut fallback for
-  // modified non-Latin letters when the keyboard reports a Key position.
-  if ((ev.ctrlKey || ev.metaKey || ev.altKey) && /^Key[A-Z]$/.test(ev.code) && /^\p{L}$/u.test(key) && !/[a-z]/.test(key)) {
-    return [encode(key, ev.shiftKey), encode(ev.code[3].toLowerCase(), ev.shiftKey), ...physicalKey];
+  // Try the typed symbol first. Option on macOS produces symbols such
+  // as © and ¡ even though the bindings use Alt+G and Alt+1.
+  const physical = /^Digit\d$/.test(code) ? code.at(-1) : /^Key[A-Z]$/.test(code) ? code[3].toLowerCase() : symbols[code];
+  const shiftedSymbol = ev.shiftKey && key.length === 1 && !/\p{L}/u.test(key);
+  const logical = encode(key, ev.shiftKey && !shiftedSymbol);
+  if (shiftedSymbol || (physical && key !== physical && (ev.altKey || ((ev.ctrlKey || ev.metaKey) && !/[a-z]/.test(key))))) {
+    return [logical, encode(physical || key, ev.shiftKey), ...physicalKey];
   }
-  if (!ev.shiftKey || key.length !== 1 || /\p{L}/u.test(key)) return [encode(key, ev.shiftKey), ...physicalKey];
-  const physical = /^Digit\d$/.test(code) ? code.at(-1) : symbols[code];
-  return [encode(key, false), encode(physical || key, true), ...physicalKey];
+  return [logical, ...physicalKey];
 }
 const sequence = keys => list(keys).slice(0, 8).map(canonical).join(" ");
 
@@ -74,6 +75,7 @@ export function parseConfig(reply) {
   return {
     path: typeof path === "string" && path.length <= 4096 && !containsControlChars(path) ? path : "",
     bindings,
+    leaders: new Set(bindings.filter(b => !b.mode && b.action).map(b => b.keys.split(" ", 1)[0])),
     modes: list(reply.modes).filter(m => typeof m?.name === "string"),
     actions: list(reply.actions).filter(a => a?.kind === "lua" && typeof a.name === "string" && !clientActions.has(a.name)),
   };
@@ -129,8 +131,13 @@ export class ConfigController {
     this.clearMode();
   }
 
-  inSequence() {
-    return Boolean(this.prefix || this.stack.length);
+  routesText(text) {
+    if (this.prefix || this.stack.length) return true;
+    // IMEs can provide a printable leader without a keydown. Never
+    // interpret whole replacements or dictation as a series of shortcuts.
+    if (!this.slot.options.configTargets || !/^.$/u.test(text)) return false;
+    const keys = chords({ key: text });
+    return this.sources().some(c => keys.some(k => c.value.leaders.has(k)));
   }
 
   clearMode() {
@@ -250,6 +257,8 @@ export class ConfigController {
           if (name && c.value.modes.some(m => m.name === name && list(m.blocked).some(k => sequences.includes(sequence(k))))) return true;
           continue;
         }
+        // Holding an action key does not represent a second deliberate press.
+        if (ev.repeat && this.pending) return true;
         if (b.keys !== seq) {
           this.prefix = seq + " ";
           clearTimeout(this.timer);

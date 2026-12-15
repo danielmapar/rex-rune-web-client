@@ -96,6 +96,21 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
     await page.getByRole("button", { name: "Review terminal" }).click();
     assert.deepEqual(await page.evaluate(() => window.typed), ["a"]);
+    const interrupted = driver.actionId;
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await waitFor(() => driver.actionId !== interrupted, "Hold input during paste");
+    await page.keyboard.type("echo partial");
+    await page.evaluate(() => {
+      const ev = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clipboardData", { value: { getData: () => "text" } });
+      window.__rexRuneApp.slots.selected.imeEl.dispatchEvent(ev);
+    });
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => window.__rexRuneApp.slots.selected.config.pending?.failed);
+    send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
+    await page.getByRole("button", { name: "Review terminal" }).click();
+    assert.deepEqual(await page.evaluate(() => window.typed), ["a"], "Refusing paste also discards prefix and Enter");
     const reads = () => driver.messages.filter(m => m.method === "client.keymap").length;
     const beforeReload = reads();
     send(driver.socket, { type: "rex.event", payload: { type: "keymap_changed", payload: { generation: 2 } } });
@@ -146,6 +161,18 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       t.sendInput = (_, text) => { window.afterReconnect.push(text); return true; };
       t.probeAuth = () => new Promise(resolve => { window.resumeProbe = () => resolve("ok"); });
     });
+    // Key repeat while the Lua key is in flight coalesces with the first press.
+    await page.keyboard.down("Control");
+    await page.keyboard.down("h");
+    await page.keyboard.down("h");
+    await page.keyboard.up("h");
+    await page.keyboard.up("Control");
+    await waitFor(() => driver.keyId, "Lua key");
+    await page.keyboard.type("ok");
+    send(driver.socket, { type: "rpc_result", id: driver.keyId, ok: true, payload: { handled: true } });
+    await page.waitForFunction(() => window.afterReconnect.join("") === "ok");
+    assert.equal(driver.messages.filter(m => m.method === "client.key").length, 1);
+    await page.evaluate(() => { window.afterReconnect = []; });
     await page.keyboard.press("Control+j");
     await page.keyboard.press("r");
     await page.keyboard.type("prefix");

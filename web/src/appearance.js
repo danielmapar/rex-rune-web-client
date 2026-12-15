@@ -43,6 +43,126 @@ export function blinkPeriod({ blinkSpeed, blinkMs }) {
   }
 }
 
+// Both renderers use the same grid, backing-store and pointer geometry.
+// Subclasses supply font measurement and the drawing-context resize.
+export class TerminalViewport {
+  constructor(canvas, opts = {}) {
+    this.canvas = canvas;
+    this.fontFamily = opts.fontFamily || "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace";
+    this.weight = opts.weight ?? 400;
+    this.bold = opts.bold ?? 700;
+    this.italic = opts.italic ?? false;
+    this.fontSize = opts.fontSize || 13.5;
+    this.lineHeight = opts.lineHeight || 1.25;
+    this.paddingPx = opts.padding ?? 8;
+    this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+    this.cols = 80;
+    this.rows = 24;
+    this.panX = 0;
+    this.panY = 0;
+    this._needsRepaint = true;
+  }
+
+  invalidate() {
+    this._needsRepaint = true;
+  }
+
+  /** Rebuild the glyph atlas only when the font changes. */
+  setFont({ fontFamily, fontSize, lineHeight, padding,
+    weight = this.weight, bold = this.bold, italic = this.italic } = {}) {
+    const styleChanged = this.weight !== weight || this.bold !== bold || this.italic !== italic;
+    this.weight = weight;
+    this.bold = bold;
+    this.italic = italic;
+    const nextFamily = fontFamily || this.fontFamily;
+    const nextSize = fontSize || this.fontSize;
+    const nextLH = lineHeight || this.lineHeight;
+    const nextPad = typeof padding === "number" ? padding : this.paddingPx;
+    const fontChanged = styleChanged || nextFamily !== this.fontFamily || nextSize !== this.fontSize || nextLH !== this.lineHeight;
+    const padChanged = nextPad !== this.paddingPx;
+    if (!fontChanged && !padChanged) return false;
+    this.fontFamily = nextFamily;
+    this.fontSize = nextSize;
+    this.lineHeight = nextLH;
+    this.paddingPx = nextPad;
+    if (fontChanged) {
+      this._rebuildMetricsAndAtlas();
+    } else {
+      this._uploadOrigin?.();
+    }
+    this._needsRepaint = true;
+    return true;
+  }
+
+  /** Refreshes DPR metrics & glyph atlas if devicePixelRatio changed since last render. */
+  syncDpr() {
+    const nextDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+    if (Math.abs(nextDpr - this.dpr) > 0.01) {
+      this._rebuildMetricsAndAtlas();
+      this._needsRepaint = true;
+      return true;
+    }
+    return false;
+  }
+
+  /** Total CSS pixel footprint of a terminal grid (used for foreign-owner viewport panning). */
+  getGridCssSize(cols = this.cols, rows = this.rows) {
+    const c = Math.max(1, Math.min(1000, Number(cols) || this.cols));
+    const r = Math.max(1, Math.min(500, Number(rows) || this.rows));
+    return {
+      width: Math.ceil(c * this.cellCssW + this.paddingPx * 2),
+      height: Math.ceil(r * this.cellCssH + this.paddingPx * 2),
+    };
+  }
+
+  /** Update the pan offset in CSS pixels without reallocating the backing canvas. */
+  setPanOffset(panX, panY) {
+    const nx = Math.max(0, Number(panX) || 0);
+    const ny = Math.max(0, Number(panY) || 0);
+    if (Math.abs(nx - this.panX) < 0.25 && Math.abs(ny - this.panY) < 0.25) return false;
+    this.panX = nx;
+    this.panY = ny;
+    this._uploadOrigin?.();
+    this._needsRepaint = true;
+    return true;
+  }
+
+  /** Refresh screen density before fitting the grid and resizing the backing store. */
+  fitToContainer(cssWidth, cssHeight) {
+    this.syncDpr();
+    this.setPanOffset(0, 0);
+    const pad = this.paddingPx;
+    const availW = Math.max(32, cssWidth - pad * 2);
+    const availH = Math.max(24, cssHeight - pad * 2);
+    const cols = Math.max(4, Math.min(1000, Math.floor(availW / this.cellCssW)));
+    const rows = Math.max(2, Math.min(500, Math.floor(availH / this.cellCssH)));
+    return { cols, rows, repaint: this.resizeCanvas(cssWidth, cssHeight, cols, rows) };
+  }
+
+  resizeCanvas(cssWidth, cssHeight, cols, rows) {
+    this.syncDpr();
+    cols = Math.max(1, Math.min(1000, cols));
+    rows = Math.max(1, Math.min(500, rows));
+    const physW = Math.max(1, Math.round(cssWidth * this.dpr));
+    const physH = Math.max(1, Math.round(cssHeight * this.dpr));
+    if (this.canvas.width !== physW || this.canvas.height !== physH) {
+      this.canvas.width = physW;
+      this.canvas.height = physH;
+    } else if (!this._needsRepaint && this.cols === cols && this.rows === rows) return false;
+    this.cols = cols;
+    this.rows = rows;
+    this._resizeContext(physW, physH);
+    this._needsRepaint = true;
+    return true;
+  }
+
+  pointToCell(offsetX, offsetY) {
+    const col = Math.max(0, Math.min(this.cols - 1, Math.floor((offsetX + this.panX - this.paddingPx) / this.cellCssW)));
+    const row = Math.max(0, Math.min(this.rows - 1, Math.floor((offsetY + this.panY - this.paddingPx) / this.cellCssH)));
+    return { row, col };
+  }
+}
+
 // Driven by the workspace animation frame. Keep only the focused row and
 // ignore renderer-owned atlas indices (the fourth word of each cell).
 export class CursorClock {

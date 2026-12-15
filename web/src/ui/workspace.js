@@ -525,7 +525,7 @@ export class RexRuneWorkspace {
       if (Array.from(text).length === 1) this._sendVirtualKey({ key: text });
       return;
     }
-    if (!this.keyBar.hasModifiers() && !this.config.inSequence()) {
+    if (!this.keyBar.hasModifiers() && !this.config.routesText(text)) {
       this._sendPtyInput(ctx.pane.blockId, text);
       return;
     }
@@ -569,7 +569,7 @@ export class RexRuneWorkspace {
     }
     const event = {
       key, ctrlKey, altKey: Boolean(ev.altKey || mods.alt), shiftKey: Boolean(ev.shiftKey || mods.shift),
-      code: ev.code, metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
+      code: ev.code, repeat: ev.repeat, metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
       getModifierState: name => ev.getModifierState?.(name),
     };
     if (resolveBinding && this.options.configTargets && this.config.key(event) === true) {
@@ -1156,7 +1156,7 @@ export class RexRuneWorkspace {
       pane.canvas.style.width = `${viewW}px`;
       pane.canvas.style.height = `${viewH}px`;
       try {
-        pane.renderer.resizeCanvas(viewW, viewH, pane.cols, pane.rows);
+        if (pane.renderer.resizeCanvas(viewW, viewH, pane.cols, pane.rows)) pane.dirty = true;
       } catch {
         this._fallbackPaneToCanvas2D(pane);
         return;
@@ -1169,17 +1169,16 @@ export class RexRuneWorkspace {
         this._setViewportScroll(pane, pane.savedPanX, pane.savedPanY);
       }
       this._followForeignPaneCursor(pane, { revealCursor, snapBottom });
-      pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop);
+      if (pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop)) pane.dirty = true;
     } else {
       this._resetPanePan(pane);
       try {
-        pane.renderer.resizeCanvas(rect.width, rect.height, pane.cols, pane.rows);
+        if (pane.renderer.resizeCanvas(rect.width, rect.height, pane.cols, pane.rows)) pane.dirty = true;
       } catch {
         this._fallbackPaneToCanvas2D(pane);
         return;
       }
     }
-    pane.dirty = true;
   }
 
   _recordRemoteGeometry(pane, cols, rows) {
@@ -4165,6 +4164,7 @@ export class RexRuneWorkspace {
       const gen = this.connGen;
       let closed = 0;
       for (const w of others) {
+        if (gen !== this.connGen || this.slotClosed) return;
         try {
           await this.history.close(rexRpc.closeWindow(sessionId, getWindowId(w), {}), skipped);
           closed++;
@@ -4174,7 +4174,13 @@ export class RexRuneWorkspace {
           break;
         }
       }
-      await this._refreshSessionView(sessionId);
+      if (gen !== this.connGen || this.slotClosed) return;
+      try {
+        await refreshSource(this, sessionId, gen);
+      } catch {
+        if (gen === this.connGen && !this.slotClosed) this._toast("Could not refresh the tab list. Reconnect to check it.", "warn");
+        return;
+      }
       if (gen !== this.connGen || this.slotClosed) return;
       if (sessionId === this.activeSessionId) this.activeWindowId = keepWindowId;
       this._pruneOrphanPanes();
@@ -4520,6 +4526,7 @@ export class RexRuneWorkspace {
       if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
     }
+    if (this.config.pending) return this.config.discard(this.config.pending);
     this.pendingClipboardReads.set(blockId, (this.pendingClipboardReads.get(blockId) || 0) + 1);
     try {
       const text = await navigator.clipboard.readText();
@@ -4563,10 +4570,8 @@ export class RexRuneWorkspace {
       if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
       return;
     }
-    if (this.config.pending) {
-      this._toast("Wait for the Rex action to finish before pasting.", "warn");
-      return;
-    }
+    // A later Enter cannot safely submit a command missing its pasted text.
+    if (this.config.pending) return this.config.discard(this.config.pending);
     const { text, stripped } = sanitizePasteText(rawText);
     if (!text) {
       if (stripped) this._toast("Blocked paste containing only unsafe control characters", "warn");
@@ -4575,6 +4580,7 @@ export class RexRuneWorkspace {
     const send = () => {
       // Revalidate ALL target & visibility invariants right before dispatch (including after confirm modal!).
       if (!this._canDispatchPaste(guard)) return;
+      if (this.config.pending) return this.config.discard(this.config.pending);
       this._markOperatorActivity();
       const curPane = this.panes.get(blockId);
       const bracketed = this.wasm && ((this.wasm.cursorAndModes(curPane.handle).modes & MODE_BRACKETED_PASTE) !== 0);

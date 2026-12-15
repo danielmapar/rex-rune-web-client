@@ -1,4 +1,4 @@
-import { fontSpec } from "./appearance.js";
+import { fontSpec, TerminalViewport } from "./appearance.js";
 // Zero-copy WebGL2 Instanced Glyph-Atlas Terminal Renderer.
 // - Reads flat 16-byte Rust WASM cells directly from WebAssembly.Memory via Uint32Array
 // - Mesa/ANGLE portable GLSL ES 3.00 shaders (no reserved identifiers)
@@ -245,9 +245,9 @@ function compileShader(gl, type, src) {
   return sh;
 }
 
-export class WebGL2TerminalRenderer {
+export class WebGL2TerminalRenderer extends TerminalViewport {
   constructor(canvas, opts = {}) {
-    this.canvas = canvas;
+    super(canvas, opts);
     this.gl = canvas.getContext("webgl2", {
       alpha: false,
       antialias: false,
@@ -261,20 +261,7 @@ export class WebGL2TerminalRenderer {
       throw new Error("WebGL2 unavailable");
     }
 
-    this.fontFamily = opts.fontFamily || "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace";
-    this.weight = opts.weight ?? 400;
-    this.bold = opts.bold ?? 700;
-    this.italic = opts.italic ?? false;
-    this.fontSize = opts.fontSize || 13.5;
-    this.lineHeight = opts.lineHeight || 1.25;
-    this.paddingPx = opts.padding ?? 8;
-    this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
-    this.cols = 80;
-    this.rows = 24;
-    this.panX = 0;
-    this.panY = 0;
     this.vboCapacityBytes = 0;
-    this._needsRepaint = true;
 
     this._glyphCanvas = document.createElement("canvas");
     this._glyphCtx = this._glyphCanvas.getContext("2d", { willReadFrequently: false });
@@ -349,33 +336,6 @@ export class WebGL2TerminalRenderer {
     gl.uniform1ui(this.u.glyphOnly, 0);
   }
 
-  /** Only rebuilds the GPU glyph atlas when font metrics actually change (never on sidebar/mute toggles!). */
-  setFont({ fontFamily, fontSize, lineHeight, padding,
-    weight = this.weight, bold = this.bold, italic = this.italic } = {}) {
-    const styleChanged = this.weight !== weight || this.bold !== bold || this.italic !== italic;
-    this.weight = weight;
-    this.bold = bold;
-    this.italic = italic;
-    const nextFamily = fontFamily || this.fontFamily;
-    const nextSize = fontSize || this.fontSize;
-    const nextLH = lineHeight || this.lineHeight;
-    const nextPad = typeof padding === "number" ? padding : this.paddingPx;
-    const fontChanged = styleChanged || nextFamily !== this.fontFamily || nextSize !== this.fontSize || nextLH !== this.lineHeight;
-    const padChanged = nextPad !== this.paddingPx;
-    if (!fontChanged && !padChanged) return false;
-    this.fontFamily = nextFamily;
-    this.fontSize = nextSize;
-    this.lineHeight = nextLH;
-    this.paddingPx = nextPad;
-    if (fontChanged) {
-      this._rebuildMetricsAndAtlas();
-    } else {
-      this._uploadOrigin();
-    }
-    this._needsRepaint = true;
-    return true;
-  }
-
   setTheme(theme) {
     this.theme = theme;
     const gl = this.gl;
@@ -398,10 +358,6 @@ export class WebGL2TerminalRenderer {
     }
     gl.uniform3fv(this.u.palette, pal);
     gl.clearColor(bg[0], bg[1], bg[2], 1.0);
-    this._needsRepaint = true;
-  }
-
-  invalidate() {
     this._needsRepaint = true;
   }
 
@@ -563,64 +519,7 @@ export class WebGL2TerminalRenderer {
     );
   }
 
-  /** Refreshes DPR metrics & glyph atlas if devicePixelRatio changed since last render. */
-  syncDpr() {
-    const nextDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
-    if (Math.abs(nextDpr - this.dpr) > 0.01) {
-      this._rebuildMetricsAndAtlas();
-      return true;
-    }
-    return false;
-  }
-
-  /** Total CSS pixel footprint of a terminal grid (used for foreign-owner viewport panning). */
-  getGridCssSize(cols = this.cols, rows = this.rows) {
-    const c = Math.max(1, Math.min(1000, Number(cols) || this.cols));
-    const r = Math.max(1, Math.min(500, Number(rows) || this.rows));
-    return {
-      width: Math.ceil(c * this.cellCssW + this.paddingPx * 2),
-      height: Math.ceil(r * this.cellCssH + this.paddingPx * 2),
-    };
-  }
-
-  /** Updates the GPU-side pan offset in CSS pixels with zero buffer or texture reallocation. */
-  setPanOffset(panX, panY) {
-    const nx = Math.max(0, Number(panX) || 0);
-    const ny = Math.max(0, Number(panY) || 0);
-    if (Math.abs(nx - this.panX) < 0.25 && Math.abs(ny - this.panY) < 0.25) return false;
-    this.panX = nx;
-    this.panY = ny;
-    this._uploadOrigin();
-    this._needsRepaint = true;
-    return true;
-  }
-
-  /** Refreshes DPR metrics FIRST, then computes core-bounded cols/rows and resizes backing store. */
-  fitToContainer(cssWidth, cssHeight) {
-    const dprChanged = this.syncDpr();
-    this.setPanOffset(0, 0);
-    const pad = this.paddingPx;
-    const availW = Math.max(32, cssWidth - pad * 2);
-    const availH = Math.max(24, cssHeight - pad * 2);
-    const cols = Math.max(4, Math.min(1000, Math.floor(availW / this.cellCssW)));
-    const rows = Math.max(2, Math.min(500, Math.floor(availH / this.cellCssH)));
-    const repaint = dprChanged || this._needsRepaint || this.cols !== cols || this.rows !== rows ||
-      this.canvas.width !== Math.round(cssWidth * this.dpr) || this.canvas.height !== Math.round(cssHeight * this.dpr);
-    if (repaint) this.resizeCanvas(cssWidth, cssHeight, cols, rows);
-    return { cols, rows, repaint };
-  }
-
-  resizeCanvas(cssWidth, cssHeight, cols, rows) {
-    this.syncDpr();
-    this.cols = Math.max(1, Math.min(1000, cols));
-    this.rows = Math.max(1, Math.min(500, rows));
-    const physW = Math.max(1, Math.round(cssWidth * this.dpr));
-    const physH = Math.max(1, Math.round(cssHeight * this.dpr));
-    if (this.canvas.width !== physW || this.canvas.height !== physH) {
-      this.canvas.width = physW;
-      this.canvas.height = physH;
-      this._needsRepaint = true;
-    }
+  _resizeContext(physW, physH) {
     const gl = this.gl;
     gl.viewport(0, 0, physW, physH);
     gl.useProgram(this.program);
@@ -632,13 +531,6 @@ export class WebGL2TerminalRenderer {
       Math.round((this.paddingPx - this.panY) * this.dpr),
     );
     gl.uniform1f(this.u.dpr, this.dpr);
-    this._needsRepaint = true;
-  }
-
-  pointToCell(offsetX, offsetY) {
-    const col = Math.max(0, Math.min(this.cols - 1, Math.floor((offsetX + this.panX - this.paddingPx) / this.cellCssW)));
-    const row = Math.max(0, Math.min(this.rows - 1, Math.floor((offsetY + this.panY - this.paddingPx) / this.cellCssH)));
-    return { row, col };
   }
 
   /** Renders the WASM terminal handle in ONE zero-copy WebGL2 instanced draw call. */

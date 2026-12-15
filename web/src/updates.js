@@ -1,6 +1,6 @@
 // The build checks this value against package.json. Compare the running code
 // with the host's deployment, never with the desktop project's releases.
-export const CLIENT_VERSION = "0.3.1";
+export const CLIENT_VERSION = "0.3.2";
 
 // Single source for the build inputs and the runtime integrity check.
 export const DEPLOYMENT_FILES = Object.freeze([
@@ -136,25 +136,26 @@ export async function deployedVersion(manifestUrl, { fresh = false } = {}) {
 // One watcher per workspace. Only check during active use. An idle terminal
 // must not keep an authenticated browser session alive.
 export function watchDeployment(slots, manifestUrl) {
-  let stopped = false, notified, lastCheck = performance.now();
+  let stopped = false, lastCheck = performance.now();
   async function check() {
     const slot = slots.selected;
-    if (!slot?.active || document.hidden || !slot.windowFocused || Date.now() - slot.lastOperatorActivityAt > 60000 ||
+    if (stopped || !slot?.active || document.hidden || !slot.windowFocused || Date.now() - slot.lastOperatorActivityAt > 60000 ||
         performance.now() - lastCheck < 30000) return;
     lastCheck = performance.now();
     try {
       const version = await deployedVersion(manifestUrl);
-      if (!stopped && isUpgrade(version) && notified !== version && slots.selected?.active) {
-        notified = version;
+      if (!stopped && isUpgrade(version) && slots.selected?.active) {
+        stop();
         slots.selected._toast("Web client " + version + " is available. Open Settings → Updates to reload.", "info");
       }
     } catch { /* Report failures only for an explicit check in Settings. */ }
   }
   const timer = setInterval(check, 60000);
   window.addEventListener("focus", check);
-  return () => {
+  function stop() {
     stopped = true;
     clearInterval(timer);
     window.removeEventListener("focus", check);
-  };
+  }
+  return stop;
 }

@@ -197,6 +197,13 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await settings("Updates");
       await page.getByRole("button", { name: "Reload to finish" }).waitFor();
       assert.equal(checks, 1);
+      await page.keyboard.press("Escape");
+      await page.clock.fastForward(57500);
+      await press("a");
+      await page.clock.fastForward(3500);
+      // A second manifest request would also download every file on this page.
+      await page.waitForTimeout(100);
+      assert.equal(checks, 1, "Stop background downloads once an upgrade has been verified");
     });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

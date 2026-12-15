@@ -208,6 +208,8 @@ test("Rex Super leaves Ctrl+C alone and logical punctuation respects the active 
     windowFocused: true, _dispatchAction: name => actions.push(name),
   });
   config.value = parseConfig({ bindings: [
+    { keys: ["alt+g"], action: "client.search" },
+    { keys: ["alt+1"], action: "client.tab.new" },
     { keys: ["ctrl+[KeyV]"], action: "client.settings" },
     { keys: ["super+c"], action: "client.settings" },
     { keys: ["ctrl+g"], action: "client.zoom.out" },
@@ -215,6 +217,10 @@ test("Rex Super leaves Ctrl+C alone and logical punctuation respects the active 
     { keys: ["ctrl+b", "/"], action: "client.tab.new" },
     { keys: ["ctrl+shift+7"], action: "client.zoom.in" },
   ] });
+  assert.ok(config.key({ key: "©", code: "KeyG", altKey: true }));
+  assert.equal(actions.pop(), "client.search");
+  assert.ok(config.key({ key: "¡", code: "Digit1", altKey: true }));
+  assert.equal(actions.pop(), "client.tab.new");
   assert.ok(config.key({ key: "z", code: "KeyV", ctrlKey: true }));
   assert.equal(actions.pop(), "client.settings");
   assert.equal(config.key({ key: "c", ctrlKey: true }), undefined);
@@ -376,4 +382,70 @@ test("destination refresh failure does not misreport a successful transfer", asy
   assert.deepEqual([slot.pinned.get("w"), slot.activeSessionId, slot.activeWindowId], ["to", "to", "w"]);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /^Tab moved/);
+});
+
+test("unchanged terminal fits skip work while zoom, pan, font and backing-store changes redraw", async () => {
+  const { TerminalViewport } = await import("../../dist/appearance.js");
+  const original = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    const sizes = [];
+    class View extends TerminalViewport {
+      _rebuildMetricsAndAtlas() {
+        this.dpr = window.devicePixelRatio;
+        this.cellCssW = 10;
+        this.cellCssH = 20;
+      }
+      _resizeContext(w, h) { sizes.push([w, h]); }
+    }
+    const canvas = {};
+    const view = new View(canvas, { padding: 0 });
+    view._rebuildMetricsAndAtlas();
+    const fit = (w = 400, h = 240) => {
+      const result = view.fitToContainer(w, h);
+      view._needsRepaint = false;
+      return result;
+    };
+    assert.deepEqual(fit(), { cols: 40, rows: 12, repaint: true });
+    assert.equal(fit().repaint, false);
+    assert.equal(sizes.length, 1);
+    view.setPanOffset(15, 30);
+    assert.deepEqual(view.pointToCell(8, 11), { col: 2, row: 2 });
+    assert.equal(fit().repaint, true);
+    assert.deepEqual(view.pointToCell(8, 11), { col: 0, row: 0 });
+    assert.ok(view.setFont({ weight: 500 }));
+    assert.equal(fit().repaint, true);
+    assert.equal(view.setFont({ weight: 500 }), false);
+    assert.equal(fit().repaint, false);
+    window.devicePixelRatio = 2;
+    assert.ok(fit().repaint);
+    assert.deepEqual(sizes.at(-1), [800, 480]);
+    assert.ok(fit(401).repaint);
+    assert.deepEqual(sizes.at(-1), [802, 480]);
+    assert.equal(fit(401).repaint, false);
+  } finally {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  }
+});
+
+test("a failed refresh after Close Other Tabs is reported and a new connection gets no closes", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  const warnings = [];
+  let confirm, closed = 0;
+  const slot = {
+    connGen: 2, sessionListSeq: 0, destroyedSessions: new Set(),
+    views: new Map([["s", { windows: ["a", "b", "c"].map(window_id => ({ window_id })) }]]),
+    history: { request: (_sid, _blocks, opts) => { confirm = opts.onConfirm; }, close: async () => { closed++; } },
+    _toast: text => warnings.push(text),
+    _rpc: async () => { throw Error("offline"); },
+    _refreshSessionView: async () => { throw Error("offline"); },
+  };
+  RexRuneWorkspace.prototype._requestCloseOtherWindows.call(slot, "s", "a", "Shell");
+  await confirm();
+  assert.equal(closed, 2);
+  assert.match(warnings.pop(), /refresh/);
+  slot.history.close = async () => { slot.connGen++; closed++; };
+  await confirm();
+  assert.equal(closed, 3);
 });

@@ -41,6 +41,8 @@ export async function exerciseKeyboard(page, kb, focused) {
     s.config.value = parseConfig({
       bindings: [
         { keys: ["ctrl+g"], action: "client.settings" },
+        { keys: ["ctrl+w"], action: "client.settings" },
+        { keys: ["`", "x"], action: "client.mode.enter", args: { name: "jobs" } },
         { keys: ["ctrl+b", "x"], action: "client.mode.enter", args: { name: "jobs" } },
         { mode: "jobs", keys: ["r"], action: "client.mode.exit" },
       ],
@@ -56,6 +58,12 @@ export async function exerciseKeyboard(page, kb, focused) {
     await page.keyboard.insertText("z");
     await page.keyboard.insertText("r");
     assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.length), 0);
+    await page.keyboard.insertText("`");
+    await page.keyboard.insertText("x");
+    assert.equal(await page.evaluate(() => window.__rexRuneApp.config.stack.at(-1)?.name), "jobs");
+    await page.keyboard.insertText("r");
+    await edit("deleteWordBackward");
+    assert.deepEqual(await drain(), ["\x17"], "An OS word edit must not run a Ctrl+W binding");
     await page.keyboard.insertText("q");
     assert.deepEqual(await drain(), ["q"], "Only the character typed after mode exit reaches the PTY");
   }

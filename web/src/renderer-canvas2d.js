@@ -1,4 +1,4 @@
-import { fontSpec } from "./appearance.js";
+import { fontSpec, TerminalViewport } from "./appearance.js";
 // High-DPI 2-Pass Run-Batched Canvas2D fallback renderer with full visual parity:
 // - Pass 1 paints all cell backgrounds (including wide CJK/emoji trailing cells) so wide glyphs are never clipped
 // - Pass 2 batches contiguous narrow monospace runs sharing (fg, style, dim) into single fillText calls for low p99 latency
@@ -17,32 +17,20 @@ function unpackColor(encoded, defCss, ansi) {
   return `rgb(${r},${g},${b})`;
 }
 
-export class Canvas2DTerminalRenderer {
+export class Canvas2DTerminalRenderer extends TerminalViewport {
   constructor(canvas, opts = {}) {
-    this.canvas = canvas;
+    super(canvas, opts);
     this.ctx = canvas.getContext("2d", { alpha: false });
     if (!this.ctx) {
       throw new Error("Canvas2D context unavailable");
     }
-    this.fontFamily = opts.fontFamily || "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace";
-    this.weight = opts.weight ?? 400;
-    this.bold = opts.bold ?? 700;
-    this.italic = opts.italic ?? false;
-    this.fontSize = opts.fontSize || 13.5;
-    this.lineHeight = opts.lineHeight || 1.25;
-    this.paddingPx = opts.padding ?? 8;
     this.theme = opts.theme || DEFAULT_THEME;
-    this.cols = 80;
-    this.rows = 24;
-    this.panX = 0;
-    this.panY = 0;
-    this._needsRepaint = true;
     this._fonts = ["", "", "", ""];
     this._styleBatchable = [false, false, false, false];
-    this._measure();
+    this._rebuildMetricsAndAtlas();
   }
 
-  _measure() {
+  _rebuildMetricsAndAtlas() {
     // At most 160 box/block glyphs per style. Re-measure on font or DPI changes.
     this._atlas = null;
     this._boxAdvances = Array.from({ length: 4 }, () => new Int8Array(160));
@@ -67,95 +55,13 @@ export class Canvas2DTerminalRenderer {
     }
   }
 
-  setFont({ fontFamily, fontSize, lineHeight, padding,
-    weight = this.weight, bold = this.bold, italic = this.italic } = {}) {
-    const styleChanged = this.weight !== weight || this.bold !== bold || this.italic !== italic;
-    this.weight = weight;
-    this.bold = bold;
-    this.italic = italic;
-    const nextFamily = fontFamily || this.fontFamily;
-    const nextSize = fontSize || this.fontSize;
-    const nextLH = lineHeight || this.lineHeight;
-    const nextPad = typeof padding === "number" ? padding : this.paddingPx;
-    if (!styleChanged && nextFamily === this.fontFamily && nextSize === this.fontSize && nextLH === this.lineHeight && nextPad === this.paddingPx) {
-      return false;
-    }
-    this.fontFamily = nextFamily;
-    this.fontSize = nextSize;
-    this.lineHeight = nextLH;
-    this.paddingPx = nextPad;
-    this._measure();
-    this._needsRepaint = true;
-    return true;
-  }
-
   setTheme(theme) {
     this.theme = theme;
     this._needsRepaint = true;
   }
 
-  invalidate() {
-    this._needsRepaint = true;
-  }
-
-  syncDpr() {
-    const nextDpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
-    if (Math.abs(nextDpr - this.dpr) > 0.01) {
-      this._measure();
-      return true;
-    }
-    return false;
-  }
-
-  getGridCssSize(cols = this.cols, rows = this.rows) {
-    const c = Math.max(1, Math.min(1000, Number(cols) || this.cols));
-    const r = Math.max(1, Math.min(500, Number(rows) || this.rows));
-    return {
-      width: Math.ceil(c * this.cellCssW + this.paddingPx * 2),
-      height: Math.ceil(r * this.cellCssH + this.paddingPx * 2),
-    };
-  }
-
-  setPanOffset(panX, panY) {
-    const nx = Math.max(0, Number(panX) || 0);
-    const ny = Math.max(0, Number(panY) || 0);
-    if (Math.abs(nx - this.panX) < 0.25 && Math.abs(ny - this.panY) < 0.25) return false;
-    this.panX = nx;
-    this.panY = ny;
-    this._needsRepaint = true;
-    return true;
-  }
-
-  fitToContainer(cssWidth, cssHeight) {
-    const dprChanged = this.syncDpr();
-    this.setPanOffset(0, 0);
-    const pad = this.paddingPx;
-    const cols = Math.max(4, Math.min(1000, Math.floor(Math.max(32, cssWidth - pad * 2) / this.cellCssW)));
-    const rows = Math.max(2, Math.min(500, Math.floor(Math.max(24, cssHeight - pad * 2) / this.cellCssH)));
-    const repaint = dprChanged || this._needsRepaint || this.cols !== cols || this.rows !== rows ||
-      this.canvas.width !== Math.round(cssWidth * this.dpr) || this.canvas.height !== Math.round(cssHeight * this.dpr);
-    if (repaint) this.resizeCanvas(cssWidth, cssHeight, cols, rows);
-    return { cols, rows, repaint };
-  }
-
-  resizeCanvas(cssWidth, cssHeight, cols, rows) {
-    this.syncDpr();
-    this.cols = Math.max(1, Math.min(1000, cols));
-    this.rows = Math.max(1, Math.min(500, rows));
-    const physW = Math.max(1, Math.round(cssWidth * this.dpr));
-    const physH = Math.max(1, Math.round(cssHeight * this.dpr));
-    if (this.canvas.width !== physW || this.canvas.height !== physH) {
-      this.canvas.width = physW;
-      this.canvas.height = physH;
-    }
+  _resizeContext() {
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this._needsRepaint = true;
-  }
-
-  pointToCell(offsetX, offsetY) {
-    const col = Math.max(0, Math.min(this.cols - 1, Math.floor((offsetX + this.panX - this.paddingPx) / this.cellCssW)));
-    const row = Math.max(0, Math.min(this.rows - 1, Math.floor((offsetY + this.panY - this.paddingPx) / this.cellCssH)));
-    return { row, col };
   }
 
   // Reuse shaped fallback glyphs at device resolution. Bound both the

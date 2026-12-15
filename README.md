@@ -4,9 +4,9 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway that negotiates the Rex API. The stable server baseline is Rex 1.0.1 (revision 31).
 
-## What's new in web client 0.3.1
+## What's new in web client 0.3.2
 
-The 0.3.1 patch keeps touch shortcuts in the active Rex mode, protects incomplete commands when shortcuts overlap, and keeps tab pins through reconnects and transfers.
+The 0.3.2 release shares sizing and zoom logic across the two renderers and restores full compiler optimization for the WebAssembly terminal. The 0.3.1 patch keeps touch shortcuts in the active Rex mode, protects incomplete commands when shortcuts overlap, and keeps tab pins through reconnects and transfers.
 
 See the [feature and test matrix](RELEASE-COVERAGE.md) for the browser workflows from [Rex Rune 0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0), [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1) and [0.21.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.21.0).
 
@@ -53,7 +53,7 @@ The helper asks Rex for its primary Unix listener with autostart disabled and us
   - Deterministic `GHOSTSNP` v1 binary snapshot framing with full `(type || len || payload)` Castagnoli CRC-32C verification (tested against official RFC 3720 Appendix B.4 vectors; zero checksums rejected and parser reset on checksum failure) + nonce-authenticated `ESC _ rex1;<nonce>;<json> ESC \` APC demuxer.
   - Boyer-Moore-Horspool scrollback search engine with linear-time O(N) KMP streaming wrapped-paragraph scanning (precomputing the KMP LPS table once per search across all wrapped paragraphs), exact cross-row wrapped highlighting (excluding early-wrap padding), and full Vim Copy Mode state machine (`hjkl`, `w/b/e`, `v/V/Ctrl+V`, numeric counts like `2yy`, `/` & `?` search handoff, `y` yank, zero PTY leaks).
 - **`crates/rex-rune-wasm` (zero `unsafe { ... }` blocks, zero `wasm-bindgen` glue)**:
-  - Compiles in `~1s` to a **50.2 KiB gzipped** (`127.8 KiB` / `130,844` bytes raw) WebAssembly module.
+  - Compiles in `~1s` to a **50.7 KiB gzipped** (`129.0 KiB` / `132,100` bytes raw) WebAssembly module.
   - Fail-closed `8 MiB` I/O buffer bounds on every exported entry point and flat `#[repr(C)]` 16-byte `Cell` linear memory streamed directly to WebGL2 (`Uint32Array` view over `wasm.memory.buffer` → `gl.bufferSubData` → `gl.drawArraysInstanced`, full 16-bit atlas slots starting at `min(2048, MAX_TEXTURE_SIZE)` with strict physical `MAX_TEXTURE_SIZE` bounds enforcement, on-demand growth up to `4096×4096`, multi-pass overflow batching so visible glyphs are never dropped at `1×`/`2×`/`3×` DPR, and deliberate Canvas2D fallback if GPU texture limits cannot hold the atlas or on context loss).
 - **`web/src/` (Zero-framework ESM, zero external CDN dependencies)**:
   - Canonical Rex 1.0.1 API Revision 31 schema adapters (`rex-schema.js`) and pluggable transports (`GatewayRexTransport` requiring explicit endpoints with direct Rex + gateway `rex.event` unwrapping for real `block_event` / `session_event` frames, `MockRexTransport` with rev-31 validation, or custom adapter).
@@ -132,7 +132,7 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.1. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.2. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
 
