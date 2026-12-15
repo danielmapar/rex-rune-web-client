@@ -1,6 +1,6 @@
 import * as chrome from "./chrome.js";
 import { ConfigController } from "./config.js";
-import { blocksFor, CloseHistory, transferTab, TRANSFER_REQUIREMENT } from "./closing.js";
+import { blocksFor, CloseHistory, refreshSource, transferTab, TRANSFER_REQUIREMENT } from "./closing.js";
 // Full Rex Rune Web Workspace Orchestrator.
 // Combines Rust WASM SIMD128 VT core + Zero-Copy WebGL2 Instanced Renderer +
 // Rex 1.0.1 API Revision 31 transport + right-click menus, inline tab rename,
@@ -4122,9 +4122,12 @@ export class RexRuneWorkspace {
 
   _requestCloseWindow(sessionId, windowId, label) {
     const doClose = async (skipped = false) => {
+      const gen = this.connGen;
       try {
         const seconds = await this.history.close(rexRpc.closeWindow(sessionId, windowId, {}), skipped);
-        await this._refreshSessionView(sessionId);
+        if (this.slotClosed || gen !== this.connGen) return;
+        await refreshSource(this, sessionId, gen);
+        if (this.slotClosed || gen !== this.connGen) return;
         const wins = getSessionWindows(this.views.get(sessionId));
         if (this.activeWindowId === windowId) this.activeWindowId = getWindowId(wins[0]) || null;
         this._pruneOrphanPanes();
@@ -4132,7 +4135,7 @@ export class RexRuneWorkspace {
         this._syncSubscriptions();
         this._toast(`Closed tab "${label}" ${seconds ? "(Ctrl+Shift+U to undo)" : ""}`, "info");
       } catch (err) {
-        this._toast(`Close tab failed: ${err.message}`, "crit");
+        if (!this.slotClosed && gen === this.connGen) this._toast(`Close tab failed: ${err.message}`, "crit");
       }
     };
     this.history.request(sessionId, blocksFor(getSessionWindows(this.views.get(sessionId)).filter(win => getWindowId(win) === windowId)), {

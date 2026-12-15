@@ -45,6 +45,13 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       window.typed = [];
       window.__rexRuneApp.slots.selected.transport.sendInput = (_, text) => { window.typed.push(text); return true; };
     });
+    await page.keyboard.press("Control+c");
+    await page.waitForFunction(() => window.typed.join("") === "\x03");
+    await page.evaluate(() => { window.typed = []; });
+    await page.keyboard.press("Control+Shift+p");
+    await page.locator(".rr-palette-input:visible").fill("Check build");
+    await page.waitForFunction(() => [...document.querySelectorAll(".rr-palette-row")].filter(row => row.textContent.includes("Check build")).length === 2);
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Control+j");
     await page.keyboard.press("r");
     await waitFor(() => driver.actionId, "Named action should run only on the trusted local socket");

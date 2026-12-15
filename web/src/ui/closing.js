@@ -1,4 +1,4 @@
-import { collectWindowBlocks, getSessionWindows, getWindowId, rexRpc } from "../rex-schema.js";
+import { collectWindowBlocks, getSessionId, getSessionWindows, getWindowId, rexRpc } from "../rex-schema.js";
 
 export function closePolicy(revision, seconds = 60, skipped = false) {
   if (revision < 20) return {};
@@ -81,6 +81,19 @@ export function blocksFor(windows) {
 
 export const TRANSFER_REQUIREMENT = "Requires Rex API 22 or later";
 
+// Moving or closing the last tab can remove its session before we receive
+// session_destroyed. Confirm removal against the current membership list.
+export async function refreshSource(slot, session, gen) {
+  try {
+    await slot._refreshSessionView(session, gen);
+  } catch (err) {
+    if (slot.slotClosed || gen !== slot.connGen || slot.destroyedSessions.has(session)) return;
+    const seq = ++slot.sessionListSeq;
+    await slot._applyAcceptedSessionList(await slot._rpc(rexRpc.listSessions()), seq, gen);
+    if (slot.sessions.some(s => getSessionId(s) === session)) throw err;
+  }
+}
+
 export async function transferTab(slot, session, windowId, target, follow = true) {
   if (slot.serverInfo.apiRevision < 22) return slot._toast(TRANSFER_REQUIREMENT, "warn");
   if (!target || !windowId || target === session) return;
@@ -91,7 +104,7 @@ export async function transferTab(slot, session, windowId, target, follow = true
   try {
     await slot._rpc(rexRpc.transferWindow(session, windowId, target, null, follow));
     if (!current()) return;
-    await Promise.all([slot._refreshSessionView(session, gen), slot._refreshSessionView(target, gen)]);
+    await Promise.all([refreshSource(slot, session, gen), slot._refreshSessionView(target, gen)]);
     if (!current()) return;
     if (slot.pinned.has(windowId)) slot.pinned.set(windowId, target);
     if (follow) {

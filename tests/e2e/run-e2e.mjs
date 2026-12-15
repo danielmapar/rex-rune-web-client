@@ -131,12 +131,13 @@ server.on("upgrade", (req, socket) => {
             { keys: ["ctrl+j"], action: "client.mode.enter", args: { name: "jobs", once: true } },
             { keys: ["r"], mode: "jobs", action: "check" },
             { keys: ["ctrl+h"], action: "client.key.forward" },
+            { keys: ["super+c"], action: "client.settings" },
             { keys: ["shift+ctrl+1"], action: "client.settings" },
           ] : [{ keys: ["ctrl+j"], action: "client.settings", source: "this computer" }];
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: {
             bindings: bindings.concat(msg.payload.defaults[0].bindings.map(b => ({ ...b, source: "web-defaults" }))),
             config: { path: local ? "/local/init.lua" : "/remote/init.lua" },
-            actions: local ? [{ kind: "lua", name: "check", title: "Check build" }] : [],
+            actions: [{ kind: "lua", name: "check", title: "Check build" }],
             modes: local ? [{ name: "jobs", exclusive: true }] : [],
           } });
         } else if (msg.method === "client.action") {

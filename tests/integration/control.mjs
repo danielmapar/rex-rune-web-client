@@ -89,8 +89,11 @@ async function exercise(max) {
       if (desc.method === "client.key") handled = reply.handled;
       return reply;
     };
-    await local.config.run(local.config, "client.key.forward", {}, { key: "h", code: "KeyH", ctrlKey: true });
-    assert.equal(handled, true);
+    for (const [key, code] of [["h", "KeyH"], ["7", "Digit7"], ["ArrowUp", "ArrowUp"], ["/", "Slash"]]) {
+      handled = false;
+      await local.config.run(local.config, "client.key.forward", {}, { key, code, ctrlKey: true });
+      assert.equal(handled, true, code);
+    }
     await remote.config.run(local.config, "list_probe");
     assert.deepEqual(methods.slice(-3), ["client.action", "session.list", "client.reply"]);
     console.log("PASS WELCOME", revision, "default shortcuts, keymap_changed, Undo Close restoration, Lua key, named action and relay reply");

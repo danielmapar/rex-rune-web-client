@@ -36,3 +36,5 @@ assert.equal(windows(src).length, 1);
 rpc(rexRpc.transferWindow(src, last, dst, null, false));
 assert.equal(windows(dst).at(-1), last);
 console.log("PASS Rex API", revision, "last tab transfer");
+assert.ok(rpc(rexRpc.listSessions()).sessions.some(s => s.session_id === src));
+assert.ok(!windows(src).includes(last));

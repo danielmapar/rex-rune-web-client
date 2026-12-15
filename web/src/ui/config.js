@@ -1,6 +1,6 @@
 // A config's owner is the connection that answered client.keymap, never a
 // source label, host name, CLI message or event supplied by another server.
-import { DEFAULT_SHORTCUTS, eventToChord } from "../keymap.js";
+import { DEFAULT_SHORTCUTS } from "../keymap.js";
 import { containsControlChars, sanitizeDisplayText } from "../protocol.js";
 
 const actions = DEFAULT_SHORTCUTS.map(({ id: name, label: title }) => ({ name, title, kind: "client" }));
@@ -8,19 +8,30 @@ const defaults = DEFAULT_SHORTCUTS.filter(s => s.keys).map(s => ({ keys: [s.keys
 const clientActions = new Set(actions.map(a => a.name));
 const source = "web-defaults";
 const list = value => Array.isArray(value) ? value.slice(0, 2048) : [];
-// Rex accepts either a printable symbol or its shifted key, and the
-// modifiers may arrive in a different order from KeyboardEvent.
+// Rex treats Super and Ctrl as distinct. Cmd aliases Ctrl only for the
+// browser's own defaults, which are handled separately in keymap.js.
+const modifiers = ["ctrl", "alt", "shift", "super"];
 function canonical(chord) {
-  const parts = String(chord).toLowerCase().replace(/(?:cmd|super|meta|control)\+/g, "ctrl+").split("+");
+  const parts = String(chord).toLowerCase().replace(/(?:cmd|meta)\+/g, "super+").replace(/control\+/g, "ctrl+").split("+");
   let key = parts.pop().replace(/^(up|down|left|right)$/, "arrow$1");
   if (!key && parts.pop() === "") key = "+";
-  if (!key || parts.some(m => !["ctrl", "alt", "shift"].includes(m))) return "";
-  const index = "!@#$%^&*()_+{}|:\"<>?~".indexOf(key);
-  if (index >= 0) {
-    key = "1234567890-=[]\\;',./`"[index];
-    parts.push("shift");
-  }
-  return [...["ctrl", "alt", "shift"].filter(m => parts.includes(m)), key].join("+");
+  if (!key || parts.some(m => !modifiers.includes(m))) return "";
+  return [...modifiers.filter(m => parts.includes(m)), key].join("+");
+}
+
+// Match the produced symbol on any layout. Only explicit shifted bindings
+// also use the physical position (e.g. Shift+Digit7 types / in German).
+function chords(ev) {
+  const key = ev.key === " " ? "space" : ev.key?.toLowerCase();
+  if (!key || ["control", "shift", "alt", "meta", "dead"].includes(key) || ev.getModifierState?.("AltGraph")) return [];
+  const encode = (k, shift) => [ev.ctrlKey && "ctrl", ev.altKey && "alt", shift && "shift", ev.metaKey && "super", k].filter(Boolean).join("+");
+  if (!ev.shiftKey || key.length !== 1 || /\p{L}/u.test(key)) return [encode(key, ev.shiftKey)];
+  const code = ev.code || "";
+  const physical = /^Digit\d$/.test(code) ? code.at(-1) : {
+    Slash: "/", Equal: "=", Minus: "-", Backslash: "\\", BracketLeft: "[", BracketRight: "]",
+    Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Backquote: "`",
+  }[code];
+  return [encode(key, false), encode(physical || key, true)];
 }
 const sequence = keys => list(keys).slice(0, 8).map(canonical).join(" ");
 
@@ -160,8 +171,8 @@ export class ConfigController {
 
   commands() {
     const items = [];
-    const seen = new Set();
     for (const c of this.sources()) {
+      const seen = new Set();
       const name = c.owner() + "’s";
       const category = c.local() ? "This computer" : c.owner();
       const value = c.value;
@@ -174,8 +185,8 @@ export class ConfigController {
       } });
       for (const a of value.actions) {
         const label = sanitizeDisplayText(a.title || a.name);
-        if (!label || seen.has(label) || list(a.args).some(arg => arg?.required)) continue;
-        seen.add(label);
+        if (!label || seen.has(a.name) || list(a.args).some(arg => arg?.required)) continue;
+        seen.add(a.name);
         items.push({ category, label, action: () => valid() && this.run(c, a.name) });
       }
     }
@@ -185,26 +196,31 @@ export class ConfigController {
   // Return true for a consumed shortcut, false for an explicit unbinding
   // (send the original key to the terminal), undefined for ordinary routing.
   key(ev) {
-    const chord = canonical(eventToChord(ev));
-    if (!chord) return;
+    const keys = chords(ev);
+    if (!keys.length) return;
     const sources = this.sources();
     if (!sources.length || ev.isComposing || !this.slot.windowFocused) return;
     const mode = this.stack.at(-1);
     if (mode && !sources.includes(mode.owner)) { this.clearMode(); return; }
-    if (mode && chord === "escape") {
+    if (mode && keys[0] === "escape") {
       this.stack.pop();
       this.prefix = "";
       return true;
     }
-    const seq = this.prefix + chord;
+    const sequences = keys.map(key => this.prefix + key);
     this.prefix = "";
     for (const name of mode ? [mode.name, ""] : [""]) {
       for (const c of sources) {
         if (name && mode.owner !== c) continue;
-        const b = c.value.bindings.find(b => (b.mode || "") === name &&
-          (b.keys === seq || b.keys.startsWith(seq + " ")) && (c === this || b.action !== "client.key.forward"));
+        const bindings = c.value.bindings;
+        let b, seq;
+        for (seq of sequences) {
+          b = bindings.find(row => (row.mode || "") === name &&
+            (row.keys === seq || row.keys.startsWith(seq + " ")) && (c === this || row.action !== "client.key.forward"));
+          if (b) break;
+        }
         if (!b) {
-          if (name && c.value.modes.some(m => m.name === name && list(m.blocked).some(k => sequence(k) === seq))) return true;
+          if (name && c.value.modes.some(m => m.name === name && list(m.blocked).some(k => sequences.includes(sequence(k))))) return true;
           continue;
         }
         if (b.keys !== seq) {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fontOptions, blinkPeriod } from "../../dist/appearance.js";
 import { loadRexRuneWasm, MODE_CURSOR_STEADY } from "../../dist/wasm-bridge.js";
-import { closePolicy, CloseHistory } from "../../dist/ui/closing.js";
+import { closePolicy, CloseHistory, refreshSource } from "../../dist/ui/closing.js";
 import { allowedCall, scopedArgs, parseConfig, ConfigController } from "../../dist/ui/config.js";
 
 test("legacy styles and installed weights apply to normal and bold variants", () => {
@@ -193,10 +193,62 @@ test("shared bindings match shifted symbols, leader keys and arbitrary modifier 
     { keys: ["ctrl+b", "%"], action: "client.tab.new" },
     { keys: ["shift+ctrl+g"], action: "client.search" },
   ] });
-  assert.ok(config.key({ key: "!", shiftKey: true, ctrlKey: true }));
+  assert.ok(config.key({ key: "!", code: "Digit1", shiftKey: true, ctrlKey: true }));
   assert.ok(config.key({ key: "b", ctrlKey: true }));
   assert.ok(config.key({ key: "%", shiftKey: true }));
   assert.ok(config.key({ key: "G", ctrlKey: true, shiftKey: true }));
   assert.deepEqual(actions, ["client.settings", "client.tab.new", "client.search"]);
   config.reset();
+});
+
+test("Rex Super leaves Ctrl+C alone and logical punctuation respects the active keyboard layout", () => {
+  const actions = [];
+  const config = new ConfigController({
+    selectedTargetId: "local", options: { localTargetId: "local" }, connState: "connected",
+    windowFocused: true, _dispatchAction: name => actions.push(name),
+  });
+  config.value = parseConfig({ bindings: [
+    { keys: ["super+c"], action: "client.settings" },
+    { keys: ["ctrl+b", "?"], action: "client.search" },
+    { keys: ["ctrl+b", "/"], action: "client.tab.new" },
+    { keys: ["ctrl+shift+7"], action: "client.zoom.in" },
+  ] });
+  assert.equal(config.key({ key: "c", ctrlKey: true }), undefined);
+  assert.ok(config.key({ key: "c", metaKey: true }));
+  for (const [key, code] of [["/", "Digit7"], ["?", "Minus"]]) {
+    assert.ok(config.key({ key: "b", ctrlKey: true }));
+    assert.ok(config.key({ key, code, shiftKey: true }));
+  }
+  assert.ok(config.key({ key: "/", code: "Digit7", ctrlKey: true, shiftKey: true }));
+  assert.deepEqual(actions, ["client.settings", "client.tab.new", "client.search", "client.zoom.in"]);
+  config.reset();
+});
+
+test("same-title Lua commands keep distinct owner and action identity", () => {
+  const items = [];
+  for (const id of ["local", "remote"]) {
+    const slot = { slots: { items }, settings: {}, selectedTargetId: id, options: { localTargetId: "local" },
+      connState: "connected", hostLabel: () => "Builder" };
+    slot.config = new ConfigController(slot);
+    slot.config.value = parseConfig({ bindings: [], actions: ["build", "build", "check"].map(name =>
+      ({ name, title: "Run", kind: "lua" })) });
+    items.push(slot);
+  }
+  const config = items[1].config;
+  config.run = (owner, name) => [owner.slot.selectedTargetId, name];
+  assert.deepEqual(config.commands().filter(c => c.label === "Run").map(c => c.action()),
+    [["local", "build"], ["local", "check"], ["remote", "build"], ["remote", "check"]]);
+});
+
+test("last tab refresh accepts a removed source but propagates a real view error", async () => {
+  const slot = { connGen: 3, sessionListSeq: 0, sessions: [], destroyedSessions: new Set(),
+    _refreshSessionView: async () => { throw new Error("view unavailable"); },
+    _rpc: async req => { assert.equal(req.method, "session.list"); return { sessions: [] }; },
+    _applyAcceptedSessionList: async (_, seq, gen) => { assert.equal(gen, 3); assert.equal(seq, slot.sessionListSeq); },
+  };
+  await refreshSource(slot, "old", 3);
+  slot.sessions.push({ session_id: "old" });
+  await assert.rejects(refreshSource(slot, "old", 3), /view unavailable/);
+  await refreshSource(slot, "old", 2);
+  assert.equal(slot.sessionListSeq, 2);
 });

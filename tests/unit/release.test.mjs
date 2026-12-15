@@ -310,3 +310,58 @@ test("an older inventory stops waiting for a later owner's shared probe at its o
   finish.resolve(true);
   assert.equal((await newer)[0].available, true);
 });
+
+test("a result at deadline is never cached and a later observer gets a fresh probe", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0, calls = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const first = Promise.withResolvers();
+  const discover = createTargetDiscovery(() => ++calls === 1 ? first.promise : true, 500, 50);
+  const inventory = [{ id: "late" }];
+  const older = discover(inventory);
+  await Promise.resolve();
+  now = 20;
+  const newer = discover(inventory);
+  now = 50;
+  first.resolve(true);
+  assert.equal((await older)[0].available, false);
+  assert.equal((await newer)[0].available, true);
+  assert.equal((await discover(inventory))[0].available, true);
+  assert.equal(calls, 2);
+});
+
+test("an early joined timer does not release the worker to start another probe", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const started = [], first = Promise.withResolvers(), shared = Promise.withResolvers();
+  let extraRead = false;
+  const discover = createTargetDiscovery(({ id }) => {
+    started.push(id);
+    if (id === "first") return first.promise;
+    if (id === "shared") return shared.promise;
+    return new Promise(() => {});
+  }, 0, 100);
+  const target = { id: "shared" };
+  const older = discover([{ id: "first" }, { id: "a" }, { id: "b" }, { id: "c" }, target, { id: "extra", get endpointVersion() { extraRead = true; return 1; } }]);
+  now = 20;
+  t.mock.timers.tick(20);
+  const newer = discover([target]);
+  first.resolve(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(started.includes("shared"));
+  now = 99.9;
+  t.mock.timers.tick(80);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(discover.stalled, 0);
+  now = 100;
+  t.mock.timers.tick(1);
+  await older;
+  shared.resolve(true);
+  assert.ok((await newer)[0].available);
+  assert.ok(!extraRead);
+  assert.ok(!started.includes("extra"));
+  discover.reset();
+});

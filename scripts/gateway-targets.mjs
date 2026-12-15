@@ -6,6 +6,19 @@ const MAX_PROBES = 4;
 const MAX_WAITING = 64;
 const MAX_ENTRIES = 256;
 
+// Timers can wake just before a high-resolution deadline. Both the
+// worker and any earlier callers joining its probe must wait until due.
+function atDeadline(deadline, expire) {
+  let timer;
+  function check() {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) timer = setTimeout(check, Math.ceil(remaining));
+    else expire();
+  }
+  check();
+  return () => clearTimeout(timer);
+}
+
 function cacheKey(target) {
   const version = target.endpointVersion;
   return (typeof version === "string" && version.length > 0 && version.length <= 128) || Number.isSafeInteger(version)
@@ -25,7 +38,7 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     if (pending.get(job.key) !== job) return;
     pending.delete(job.key);
     queue.delete(job);
-    clearTimeout(job.timer);
+    job.cancel?.();
     if (ttlMs && running.has(job) && !job.signal.aborted) {
       if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value);
       cache.set(job.key, { available, expires: performance.now() + ttlMs });
@@ -49,7 +62,8 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
 
   function complete(job, ok) {
     if (!running.has(job)) return;
-    if (!job.signal.aborted) finish(job, ok && performance.now() < job.deadline);
+    if (performance.now() >= job.deadline) job.controller.abort();
+    finish(job, ok && !job.signal.aborted);
     running.delete(job);
     pump();
   }
@@ -66,9 +80,9 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
         // The worker may have joined a probe from a newer inventory.
         // Stop waiting at our deadline without cancelling that owner's work.
         return new Promise(resolve => {
-          const timer = setTimeout(resolve, Math.ceil(deadline - performance.now()), false);
+          const cancel = atDeadline(deadline, () => resolve(false));
           owner.result.then(value => {
-            clearTimeout(timer);
+            cancel();
             resolve(performance.now() < deadline && value);
           });
         });
@@ -85,22 +99,13 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     const controller = new AbortController();
     const { promise: result, resolve } = Promise.withResolvers();
     const job = { target, key, deadline, result, resolve, controller, signal: controller.signal };
-    // A Node timer may wake just before the high-resolution deadline.
-    // Early abort would let the worker start another probe in that gap.
-    function expire() {
-      if (pending.get(key) !== job) return;
-      const remaining = deadline - performance.now();
-      if (remaining > 0) {
-        job.timer = setTimeout(expire, Math.ceil(remaining));
-        return;
-      }
+    pending.set(key, job);
+    queue.add(job);
+    job.cancel = atDeadline(deadline, () => {
       // Retain the slot until a non-cooperative probe has actually stopped.
       controller.abort();
       finish(job, false);
-    }
-    pending.set(key, job);
-    queue.add(job);
-    expire();
+    });
     pump();
     return result;
   }
