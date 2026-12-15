@@ -15,7 +15,7 @@ export async function releaseWorkflows(browser, port, step, axe) {
   try {
     await page.goto(url);
     await page.waitForSelector(".rr-pane-canvas");
-    await step("Canvas2D incremental redraw agrees with a fresh repaint across wide text, color and cursor changes", async () => {
+    await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");
         const { wasm } = window.__rexRuneApp;
@@ -23,20 +23,22 @@ export async function releaseWorkflows(browser, port, step, axe) {
         const canvas = document.createElement("canvas");
         const renderer = new Canvas2DTerminalRenderer(canvas);
         renderer.resizeCanvas(860, 180, 90, 8);
-        const pixels = () => renderer.ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const pixels = r => r.ctx.getImageData(0, 0, r.canvas.width, r.canvas.height).data;
         const diffs = [];
         try {
           for (const input of ["\x1b[2J\x1b[H" + "状態 abc ".repeat(9), "\x1b[1;24H\x1b[31m変化",
             "\x1b[1;42H\x1b[7m１２", "\x1b[0m\x1b[2;1H" + "ABCDEFGHIJ".repeat(8),
-            "\x1b[2;35H*\x1b[2;37H", "\x1b[2;40H\x1b[1K", "\x1b[?25l"]) {
+            "\x1b[2;35H*\x1b[2;37H", "\x1b[1;1H" + "状態変化".repeat(10), "\x1b[1;24H\x1b[31m言語",
+            "\x1b[2;40H\x1b[1K", "\x1b[?25l"]) {
             wasm.feed(handle, new TextEncoder().encode(input));
             renderer.render(wasm, handle, { force: true });
-            const incremental = pixels();
+            const cached = pixels(renderer);
+            renderer._atlas = null;
             renderer.invalidate();
             renderer.render(wasm, handle, { force: true });
-            const fresh = pixels();
+            const fresh = pixels(renderer);
             let diff = 0;
-            for (let i = 0; i < fresh.length; i++) if (Math.abs(incremental[i] - fresh[i]) > 2) diff++;
+            for (let i = 0; i < fresh.length; i++) if (Math.abs(cached[i] - fresh[i]) > 2) diff++;
             diffs.push(diff);
           }
         } finally {
@@ -45,7 +47,7 @@ export async function releaseWorkflows(browser, port, step, axe) {
         }
         return diffs;
       });
-      assert.deepEqual(changed, Array(7).fill(0));
+      assert.deepEqual(changed, Array(9).fill(0));
     });
     await step("Live font weights and fallbacks, forced blinking and reduced motion", async () => {
       await page.locator('[data-rr-ctl="split-right"]').click();

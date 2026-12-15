@@ -207,61 +207,9 @@ export class Canvas2DTerminalRenderer {
       (Math.round(x * d) - 2) / d, (Math.round(y * d) - 2) / d, tile.width / d, h / d);
   }
 
-  // Retain unchanged columns on the canvas. Merge neighboring edits so a
-  // progress bar costs one clip, even when it changes on every row. Full
-  // invalidation remains mandatory on resize, pan, theme or font changes.
-  _damage(cells, cm, repaint) {
-    if (this.panX || this.panY || cells.length > 262144) {
-      this._previous = null;
-      return null;
-    }
-    const old = this._previous;
-    const cursor = this._cursorCol;
-    this._cursorCol = cm.x;
-    if (!old || old.length !== cells.length) {
-      this._previous = cells.slice();
-      return null;
-    }
-    if (repaint) {
-      old.set(cells);
-      return null;
-    }
-    const dirty = new Uint8Array(this.cols);
-    dirty[cursor] = dirty[cm.x] = 1;
-    for (let i = 0; i < cells.length; i += 4) {
-      if (cells[i] !== old[i] || cells[i + 1] !== old[i + 1] || cells[i + 2] !== old[i + 2]) {
-        dirty[(i >> 2) % this.cols] = 1;
-      }
-    }
-    old.set(cells);
-    const bands = [];
-    let end = -20;
-    for (let c = 0; c < dirty.length; c++) {
-      if (!dirty[c]) continue;
-      if (c > end + 10) bands.push([Math.max(0, c - 2), 0]);
-      end = c;
-      bands.at(-1)[1] = Math.min(c + 3, this.cols);
-    }
-    if (bands.length > 6 || bands.reduce((n, b) => n + b[1] - b[0], 0) > this.cols * 0.8) return null;
-    const ctx = this.ctx;
-    const edge = col => Math.round((this.paddingPx + col * this.cellCssW) * this.dpr) / this.dpr;
-    const draw = new Uint8Array(this.cols);
-    ctx.beginPath();
-    for (const [from, to] of bands) {
-      const left = from ? edge(from) : 0;
-      const right = to === this.cols ? this.canvas.width / this.dpr : edge(to);
-      ctx.rect(left, 0, right - left, this.canvas.height / this.dpr);
-      // Include overhanging glyphs on either side but clip at device pixels.
-      draw.fill(1, Math.max(0, from - 3), to + 3);
-    }
-    ctx.clip();
-    return draw;
-  }
-
   render(wasm, handle, { focused = true, force = false, cursorOff = false, shape = 0, prepared = false } = {}) {
     const updated = prepared || wasm.prepareRender(handle);
     if (!updated && !force && !this._needsRepaint) return false;
-    const repaint = this._needsRepaint || !updated;
     this._needsRepaint = false;
 
     const cells = wasm.cellsView(handle);
@@ -275,10 +223,9 @@ export class Canvas2DTerminalRenderer {
 
     const viewW = this.canvas.width / this.dpr;
     const viewH = this.canvas.height / this.dpr;
-    ctx.save();
-    const draw = this._damage(cells, cm, repaint);
     ctx.fillStyle = defBg;
     ctx.fillRect(0, 0, viewW, viewH);
+    ctx.save();
     if (this.panX || this.panY) {
       const tx = Math.round(this.panX * this.dpr) / this.dpr;
       const ty = Math.round(this.panY * this.dpr) / this.dpr;
@@ -350,7 +297,6 @@ export class Canvas2DTerminalRenderer {
       };
 
       for (let c = 0; c < rowCols; c++) {
-        if (draw && !draw[c]) { if (runStart >= 0) flushRun(); continue; }
         const off = (rowBase + c) * 4;
         const cpFlags = cells[off];
         const cp = cpFlags & 0x1fffff;
@@ -468,7 +414,6 @@ export class Canvas2DTerminalRenderer {
 
   dispose() {
     this._atlas = null;
-    this._previous = null;
     this.ctx = null;
   }
 }

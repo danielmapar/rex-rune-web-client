@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-15T01:51:45.479Z",
+  "timestamp": "2026-12-15T02:02:11.474Z",
   "environment": "Headless Chrome (ANGLE (Intel, Mesa Intel(R) Iris(R) Xe Graphics (ADL GT2), OpenGL ES 3.2))",
   "methodology": "1 fresh Chromium BrowserContext per engine per trial, warmup + strict 7-trial median (failing fast on non-finite values or hit mismatches); B1 render+rAF and B4 queued bursts use symmetric end barriers, while B2/B5 report engine-native per-frame submit/callback APIs (with Rex WebGL2 1px readPixels reported separately)",
   "browser": "159.0.8154.58",
@@ -7,96 +7,96 @@
     {
       "engineId": "rex-canvas2d",
       "baseline": {
-        "b1_parse_ms": 160,
-        "b1_render_raf_ms": 179.3,
-        "b2_submit_p99_ms": 5.6,
-        "b3_search50k_ms": 14,
-        "b4_4pane_total_ms": 25.8,
-        "b5_cjk_submit_p50_ms": 2.1,
-        "b5_cjk_submit_p99_ms": 53
+        "b1_parse_ms": 130.4,
+        "b1_render_raf_ms": 138.8,
+        "b2_submit_p99_ms": 3.3,
+        "b3_search50k_ms": 11.8,
+        "b4_4pane_total_ms": 9,
+        "b5_cjk_submit_p50_ms": 1.9,
+        "b5_cjk_submit_p99_ms": 42.7
       },
       "current": {
-        "b1_parse_ms": 159,
-        "b1_render_raf_ms": 175.8,
-        "b2_submit_p99_ms": 5.9,
-        "b3_search50k_ms": 15,
-        "b4_4pane_total_ms": 19.9,
-        "b5_cjk_submit_p50_ms": 2.1,
-        "b5_cjk_submit_p99_ms": 30.4
+        "b1_parse_ms": 102.7,
+        "b1_render_raf_ms": 112.7,
+        "b2_submit_p99_ms": 3.9,
+        "b3_search50k_ms": 16.2,
+        "b4_4pane_total_ms": 8.4,
+        "b5_cjk_submit_p50_ms": 2,
+        "b5_cjk_submit_p99_ms": 28.6
       },
       "quartiles": {
         "baseline": {
           "b1_parse_ms": [
-            155,
-            160,
-            184.5
+            104.1,
+            130.4,
+            138.6
           ],
           "b1_render_raf_ms": [
-            170.5,
-            179.3,
-            206.6
+            114.6,
+            138.8,
+            151.7
           ],
           "b2_submit_p99_ms": [
-            4.8,
-            5.6,
-            12.5
+            3.1,
+            3.3,
+            4
           ],
           "b3_search50k_ms": [
-            13.6,
-            14,
-            17.6
+            8.5,
+            11.8,
+            15.3
           ],
           "b4_4pane_total_ms": [
-            10.3,
-            25.8,
-            37.6
+            6.5,
+            9,
+            9.8
           ],
           "b5_cjk_submit_p50_ms": [
-            2.1,
-            2.1,
-            2.3
+            1.3,
+            1.9,
+            2.2
           ],
           "b5_cjk_submit_p99_ms": [
-            51.7,
-            53,
-            59.2
+            35,
+            42.7,
+            53.7
           ]
         },
         "current": {
           "b1_parse_ms": [
-            149.9,
-            159,
-            181.8
+            91.7,
+            102.7,
+            141.5
           ],
           "b1_render_raf_ms": [
-            161.2,
-            175.8,
-            199.9
+            101.4,
+            112.7,
+            147.4
           ],
           "b2_submit_p99_ms": [
-            5.2,
-            5.9,
-            8.6
+            2.7,
+            3.9,
+            4.2
           ],
           "b3_search50k_ms": [
-            12.8,
-            15,
-            16.8
+            8.5,
+            16.2,
+            16.9
           ],
           "b4_4pane_total_ms": [
-            15.5,
-            19.9,
-            42.3
+            6.6,
+            8.4,
+            9.3
           ],
           "b5_cjk_submit_p50_ms": [
-            1.7,
-            2.1,
-            2.4
+            1.2,
+            2,
+            2
           ],
           "b5_cjk_submit_p99_ms": [
-            28.4,
-            30.4,
-            33.6
+            20.5,
+            28.6,
+            30.3
           ]
         }
       }
@@ -104,96 +104,96 @@
     {
       "engineId": "rex-webgl2",
       "baseline": {
-        "b1_parse_ms": 154.3,
-        "b1_render_raf_ms": 157,
-        "b2_submit_p99_ms": 0.4,
-        "b3_search50k_ms": 12.7,
-        "b4_4pane_total_ms": 18.1,
-        "b5_cjk_submit_p50_ms": 0.5,
-        "b5_cjk_submit_p99_ms": 4.8
+        "b1_parse_ms": 125.7,
+        "b1_render_raf_ms": 127.1,
+        "b2_submit_p99_ms": 0.3,
+        "b3_search50k_ms": 13.9,
+        "b4_4pane_total_ms": 7.4,
+        "b5_cjk_submit_p50_ms": 0.3,
+        "b5_cjk_submit_p99_ms": 2.3
       },
       "current": {
-        "b1_parse_ms": 154.3,
-        "b1_render_raf_ms": 155.6,
-        "b2_submit_p99_ms": 0.5,
-        "b3_search50k_ms": 14.5,
-        "b4_4pane_total_ms": 14.5,
-        "b5_cjk_submit_p50_ms": 0.4,
-        "b5_cjk_submit_p99_ms": 4
+        "b1_parse_ms": 111.6,
+        "b1_render_raf_ms": 112.9,
+        "b2_submit_p99_ms": 0.2,
+        "b3_search50k_ms": 7.8,
+        "b4_4pane_total_ms": 9.2,
+        "b5_cjk_submit_p50_ms": 0.3,
+        "b5_cjk_submit_p99_ms": 2.4
       },
       "quartiles": {
         "baseline": {
           "b1_parse_ms": [
-            136.6,
-            154.3,
-            175.3
+            102.8,
+            125.7,
+            143.2
           ],
           "b1_render_raf_ms": [
-            139,
-            157,
-            177.2
+            103.8,
+            127.1,
+            145.3
           ],
           "b2_submit_p99_ms": [
             0.2,
-            0.4,
-            0.6
+            0.3,
+            0.3
           ],
           "b3_search50k_ms": [
-            11.5,
-            12.7,
-            21.4
+            7.9,
+            13.9,
+            15.9
           ],
           "b4_4pane_total_ms": [
-            10.9,
-            18.1,
-            20.7
+            5.7,
+            7.4,
+            13
           ],
           "b5_cjk_submit_p50_ms": [
-            0.4,
-            0.5,
+            0.3,
+            0.3,
             0.5
           ],
           "b5_cjk_submit_p99_ms": [
-            3,
-            4.8,
-            9.7
+            1.9,
+            2.3,
+            2.7
           ]
         },
         "current": {
           "b1_parse_ms": [
-            145.1,
-            154.3,
-            163.8
+            102.8,
+            111.6,
+            151.7
           ],
           "b1_render_raf_ms": [
-            147.4,
-            155.6,
-            172.7
+            103.7,
+            112.9,
+            152.8
           ],
           "b2_submit_p99_ms": [
-            0.3,
-            0.5,
-            1
+            0.2,
+            0.2,
+            0.3
           ],
           "b3_search50k_ms": [
-            7.7,
-            14.5,
-            14.9
+            7,
+            7.8,
+            15.6
           ],
           "b4_4pane_total_ms": [
-            9.4,
-            14.5,
-            21.8
+            7,
+            9.2,
+            10.3
           ],
           "b5_cjk_submit_p50_ms": [
-            0.4,
-            0.4,
-            0.5
+            0.3,
+            0.3,
+            0.4
           ],
           "b5_cjk_submit_p99_ms": [
-            2.7,
-            4,
-            4.4
+            2,
+            2.4,
+            3.3
           ]
         }
       }
@@ -205,7 +205,7 @@
     "rex_rune_wasm.wasm standalone": 50.7,
     "rex-rune-wasm engine (WebGL2: WASM + Bridge + WebGL2)": 64.3,
     "rex-rune-wasm engine (Canvas2D fallback dependency set)": 68.9,
-    "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": 154.7,
+    "rex-rune-web-client full workspace (engine + UI + CSS + 18 themes)": 154.9,
     "xterm@6.0 DOM + Search + CSS (engine only)": 101.2,
     "xterm@6.0 + WebGL2 + Search + CSS (engine only)": 136.2,
     "ghostty-web@0.4 (JS with embedded libghostty WASM, engine only)": 188.1,
@@ -217,71 +217,71 @@
     "bursts": 100,
     "linesPerBurstPerSlot": 80,
     "trials": 7,
-    "baselineMedianMs": 56.899999998509884,
+    "baselineMedianMs": 39,
     "baselineSamplesMs": [
-      82.79999999701977,
-      47,
-      50.899999998509884,
-      42.5,
-      56.899999998509884,
-      68.80000000447035,
-      100.10000000149012
+      54.20000000298023,
+      38.30000000447035,
+      42,
+      38.100000001490116,
+      39,
+      40.599999994039536,
+      33
     ],
     "currentSamplesMs": [
-      82.10000000149012,
-      53,
-      65.89999999850988,
-      44.30000000447035,
-      57.100000001490116,
-      63.5,
-      65
+      36.100000001490116,
+      38.600000001490116,
+      44.5,
+      48.100000001490116,
+      43.100000001490116,
+      35.599999994039536,
+      44.5
     ],
-    "outputThroughNextFrameMs": 63.5
+    "outputThroughNextFrameMs": 43.1
   },
   "results": [
     {
       "engine": "rex-rune-wasm (canvas2d)",
       "trials": 7,
-      "initMs": 26.1,
-      "b1_parse_ms": 159,
-      "b1_parse_MiBps": 63,
-      "b1_render_raf_ms": 175.8,
-      "b1_render_raf_MiBps": 57,
-      "b1_render_raf_MBps": 59.8,
-      "b2_submit_p50_ms": 1.7,
-      "b2_submit_p99_ms": 5.9,
+      "initMs": 18.3,
+      "b1_parse_ms": 102.7,
+      "b1_parse_MiBps": 97.6,
+      "b1_render_raf_ms": 112.7,
+      "b1_render_raf_MiBps": 88.9,
+      "b1_render_raf_MBps": 93.2,
+      "b2_submit_p50_ms": 1.1,
+      "b2_submit_p99_ms": 3.9,
       "b2_raster_sync_p50_ms": null,
-      "b3_search50k_ms": 15,
+      "b3_search50k_ms": 16.2,
       "b3_matches": 250,
-      "b4_4pane_total_ms": 19.9,
-      "b4_4pane_p99_ms": 0.2,
-      "b5_cjk_submit_p50_ms": 2.1,
-      "b5_cjk_submit_p99_ms": 30.4
+      "b4_4pane_total_ms": 8.4,
+      "b4_4pane_p99_ms": 0.1,
+      "b5_cjk_submit_p50_ms": 2,
+      "b5_cjk_submit_p99_ms": 28.6
     },
     {
       "engine": "rex-rune-wasm (webgl2)",
       "trials": 7,
-      "initMs": 78.3,
-      "b1_parse_ms": 154.3,
-      "b1_parse_MiBps": 64.9,
-      "b1_render_raf_ms": 155.6,
-      "b1_render_raf_MiBps": 64.4,
-      "b1_render_raf_MBps": 67.5,
+      "initMs": 54.1,
+      "b1_parse_ms": 111.6,
+      "b1_parse_MiBps": 89.8,
+      "b1_render_raf_ms": 112.9,
+      "b1_render_raf_MiBps": 88.7,
+      "b1_render_raf_MBps": 93.1,
       "b2_submit_p50_ms": 0.1,
-      "b2_submit_p99_ms": 0.5,
-      "b2_raster_sync_p50_ms": 1.7,
-      "b3_search50k_ms": 14.5,
+      "b2_submit_p99_ms": 0.2,
+      "b2_raster_sync_p50_ms": 1.2,
+      "b3_search50k_ms": 7.8,
       "b3_matches": 250,
-      "b4_4pane_total_ms": 14.5,
-      "b4_4pane_p99_ms": 0.2,
-      "b5_cjk_submit_p50_ms": 0.4,
-      "b5_cjk_submit_p99_ms": 4
+      "b4_4pane_total_ms": 9.2,
+      "b4_4pane_p99_ms": 0.1,
+      "b5_cjk_submit_p50_ms": 0.3,
+      "b5_cjk_submit_p99_ms": 2.4
     }
   ],
   "fuzzy": {
     "items": 10000,
-    "jsMs": 12,
-    "wasmMs": 122.4,
+    "jsMs": 5.7,
+    "wasmMs": 55.4,
     "jsHits": 6229,
     "wasmHits": 6229
   }
