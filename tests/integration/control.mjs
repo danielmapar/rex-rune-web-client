@@ -2,13 +2,14 @@
 // client.reply reach the client that initiated each operation.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { ConfigController } from "../../dist/ui/config.js";
 import { closePolicy } from "../../dist/ui/closing.js";
 import { getSessionWindows, getWindowId, rexRpc } from "../../dist/rex-schema.js";
 
 const { ws: WebSocket } = createRequire(import.meta.url)("playwright-core/lib/utilsBundle");
-const endpoint = "ws+unix:///root/.local/state/rex/run/server.sock:/api/control";
+const endpoint = `ws+unix://${homedir()}/.local/state/rex/run/server.sock:/api/control`;
 
 async function exercise(max) {
   const ws = new WebSocket(endpoint, "rex.control.v1");
