@@ -1,5 +1,6 @@
 import { collectWindowBlocks, getSessionId, getSessionWindows, getWindowId } from "../rex-schema.js";
 import { resolveSessionLabel, resolveTabLabel, sanitizeDisplayText } from "../protocol.js";
+import { TRANSFER_REQUIREMENT } from "./closing.js";
 import { el, icon, setChildren } from "./dom.js";
 
 export function renderToolbar(slot, { preserveFocus = false } = {}) {
@@ -441,7 +442,15 @@ export function renderSidebarBody(slot) {
       type: "button",
       class: `rr-sess-row${isActSess ? " active" : ""}`,
       "data-session-id": sid,
-      onDragover: ev => { if (slot.draggedTab) ev.preventDefault(); },
+      title: slot.serverInfo.apiRevision < 22 ? "Transfer · " + TRANSFER_REQUIREMENT : sLabel,
+      onDragover: ev => {
+        if (!slot.draggedTab) return;
+        if (slot.serverInfo.apiRevision < 22) {
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "none";
+          return;
+        }
+        ev.preventDefault();
+      },
       onDrop: ev => {
         ev.preventDefault();
         const tab = slot.draggedTab;

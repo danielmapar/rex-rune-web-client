@@ -49,6 +49,23 @@ export async function releaseWorkflows(browser, port, step, axe) {
       });
       assert.deepEqual(changed, Array(9).fill(0));
     });
+    await step("Idle rendering sleeps and coalesces output into one frame", async () => {
+      await page.waitForFunction(() => window.__rexRuneApp.slots.frameRequest == null);
+      const result = await page.evaluate(async () => {
+        const slot = window.__rexRuneApp;
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        await frame();
+        const idle = slot.slots.frameRequest == null;
+        const write = () => slot._handlePtyOutput(slot.focusedBlockId, new TextEncoder().encode("test"));
+        write();
+        const first = slot.slots.frameRequest;
+        write();
+        const shared = first != null && first === slot.slots.frameRequest;
+        await frame();
+        return [idle, shared, slot.panes.get(slot.focusedBlockId).dirty];
+      });
+      assert.deepEqual(result, [true, true, false]);
+    });
     await step("Live font weights and fallbacks, forced blinking and reduced motion", async () => {
       await page.locator('[data-rr-ctl="split-right"]').click();
       await page.locator(".rr-pane-canvas").nth(1).waitFor();
@@ -163,7 +180,7 @@ async function revisions(page, step) {
         }
         async rpc(method, payload) {
           if (method === "server.version") return { api_revision: 42 };
-          if (method === "session.close_window") window.requests.push(payload);
+          if (method === "session.close_window" || method === "session.transfer_window") window.requests.push(payload);
           if (method === "block.method") {
             if (payload.method === "program_status") return { records: [] };
             if (payload.method === "process") {
@@ -182,7 +199,7 @@ async function revisions(page, step) {
       window.requests = [];
       window.__rexRuneApp = mountRexRuneClient(document.getElementById("app"), {
         transport: new RevisionTransport(), wasmUrl: "/dist/rex_rune_wasm.wasm",
-        initialSettings: { renderer: "canvas2d", undoSeconds: 120, confirmIfRunning: true },
+        initialSettings: { renderer: "canvas2d", sidebarOpen: true, sidebarTab: "sessions", undoSeconds: 120, confirmIfRunning: true },
       });
     }, { revision, process });
     await page.waitForSelector(".rr-pane-canvas");
@@ -215,6 +232,22 @@ async function revisions(page, step) {
     assert.ok(await page.locator(".rr-palette-row").first().isDisabled());
     await page.getByText("Requires Rex API 22 or later").first().waitFor();
     await page.keyboard.press("Escape");
+    await page.locator(".rr-tab .rr-tab-main").first().click({ button: "right" });
+    await page.locator(".rr-ctx-heading").filter({ hasText: "Requires Rex API 22 or later" }).waitFor();
+    assert.ok(await page.locator('[data-ctx-action^="tab.transfer."]').first().isDisabled());
+    await page.keyboard.press("Escape");
+    const destination = page.locator(".rr-sess-row:not(.active)").first();
+    assert.match(await destination.getAttribute("title"), /Requires Rex API 22/);
+    assert.equal(await destination.evaluate(row => {
+      const dataTransfer = new DataTransfer();
+      const drag = type => new DragEvent(type, { cancelable: true, bubbles: true, dataTransfer });
+      const tab = document.querySelector(".rr-tab");
+      tab.dispatchEvent(drag("dragstart"));
+      const accepted = !row.dispatchEvent(drag("dragover"));
+      tab.dispatchEvent(drag("dragend"));
+      return accepted;
+    }), false);
+    assert.deepEqual(await page.evaluate(() => window.requests), []);
     await mount(42);
     await page.keyboard.press("Control+Shift+p");
     await page.locator(".rr-palette-input").fill("Program Resume History");

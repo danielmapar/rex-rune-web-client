@@ -100,6 +100,26 @@ try {
       frames: times.length, submitP50Ms: times[49], submitP99Ms: times[98] };
   });
   assert.equal(timing.frames, 100);
+  // Start a single fresh workspace for appearance and transfer checks.
+  await page.reload();
+  await page.locator(".rr-pane-canvas").first().waitFor();
+  await page.keyboard.press("Control+,");
+  await tap(page.getByRole("tab", { name: "Terminal", exact: true }));
+  await page.getByLabel("Font weight", { exact: true }).selectOption("500");
+  await page.getByLabel("Blink speed").selectOption("custom");
+  await page.waitForFunction(() => {
+    const slot = window.__rexRuneApp;
+    const pane = slot.panes.get(slot.focusedBlockId);
+    return pane.renderer.weight === 500 && pane.overlayActive && pane.cursorEl.hidden;
+  });
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.keyboard.press("Control+Shift+p");
+  await page.locator(".rr-palette-input").fill("Move tab to next session");
+  await tap(page.locator(".rr-palette-row").first());
+  await page.waitForFunction(() => window.__rexRuneApp.activeWindowId === "window:workstation-2");
+  assert.equal(await page.evaluate(() => window.__rexRuneApp.transport._sessions()[1].windows.at(-1).window_id),
+    "window:workstation-1");
+  console.log("PASS Android live font, blinking cursor and adjacent tab transfer");
   console.log("PASS Android Chrome", browser.version(), { before, after, switched, timing });
 } finally {
   await page?.close();

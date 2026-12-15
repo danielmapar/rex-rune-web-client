@@ -51,7 +51,7 @@ test("only negotiated revisions choose undo fields, skip requires 33 and Off sen
 
 test("local action relay enforces consent, method boundary, call budget, replay protection and one in flight", async () => {
   for (const name of ["client.action", "session.attach_all", "data.connect", "server.stop", "server.tailscale",
-    "server.tailscale.login", "hosts.put", "hosts.remove", "session.bootstrap", "session.detach"]) {
+    "server.tailscale.login", "hosts.put", "hosts.remove", "session.bootstrap", "session.detach", "session.own_block", "session.disown_block"]) {
     assert.equal(allowedCall(name, {}, [name]), false);
     assert.equal(allowedCall("block.method", { method: name }, ["block.method:" + name]), false);
   }
@@ -82,7 +82,10 @@ test("local action relay enforces consent, method boundary, call budget, replay 
 test("relay limits argument size and scope, input overflow discards the entire pending command", () => {
   const ctx = { session: "current", win: "one", pane: { blockId: "b" } };
   assert.ok(scopedArgs({ session_id: "current", args: { block_id: "b" } }, ctx));
-  for (const bad of [{ to_session_id: "other" }, { block_id: "other" }, { args: [{ window_id: "two" }] },
+  assert.ok(scopedArgs({ block_ids: ["b"], args: { session_ids: ["current"] } }, ctx));
+  for (const bad of [{ block_ids: ["other"] }, { block_ids: [] }, { from_block_ids: ["b", "other"] },
+    { args: { window_ids: ["two"] } }, { session_ids: "current" }, { args: [{ session_ids: ["elsewhere"] }] },
+    { to_session_id: "other" }, { block_id: "other" }, { args: [{ window_id: "two" }] },
     { args: "x".repeat(65537) }, JSON.parse('{"__proto__":{}}'), ["not an object"]]) {
     assert.equal(scopedArgs(bad, ctx), false);
   }

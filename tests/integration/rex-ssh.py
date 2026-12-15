@@ -77,6 +77,7 @@ AllowAgentForwarding no
         wait_for(child, dest.is_socket)
         forwarded = status("--server", "unix://" + str(dest))
         assert direct["instance_id"] == forwarded["instance_id"]
+        sp.run(["node", "tests/integration/server.mjs"], timeout=45, check=True)
         assert dest.stat().st_mode & 0o077 == 0
         # Confirm a different user cannot connect, even with the path.
         sp.run([sys.executable, "-c", """

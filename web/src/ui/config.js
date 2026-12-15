@@ -40,7 +40,7 @@ export function parseConfig(reply) {
 export function allowedCall(method, args, allowed) {
   const name = method === "block.method" ? args?.method : method;
   return Array.isArray(allowed) && [method, name].every(value => typeof value === "string" && /^[a-z][a-z0-9_.]{0,127}$/.test(value) &&
-    !/^(client|data|session\.(attach|attach_all|bootstrap|detach)|server\.(stop|tailscale)|hosts\.(put|remove))(\.|$)/.test(value)) &&
+    !/^(client|data|session\.(attach|attach_all|bootstrap|detach|own_block|disown_block)|server\.(stop|tailscale)|hosts\.(put|remove))(\.|$)/.test(value)) &&
     allowed.includes(method === "block.method" ? method + ":" + name : method);
 }
 
@@ -56,10 +56,14 @@ export function scopedArgs(args, ctx) {
     if (value === null || typeof value !== "object") return true;
     for (const key of Object.keys(value)) {
       const item = value[key];
-      if ((budget -= key.length) < 0 || ["__proto__", "prototype", "constructor"].includes(key) ||
-          (key.endsWith("session_id") && item !== ctx.session) ||
-          (key.endsWith("window_id") && item !== ctx.win) ||
-          (key.endsWith("block_id") && item !== ctx.pane.blockId) || !check(item, depth + 1)) return false;
+      if ((budget -= key.length) < 0 || ["__proto__", "prototype", "constructor"].includes(key)) return false;
+      const scope = /(session|window|block)_id(s?)$/i.exec(key);
+      if (scope) {
+        const expected = { session: ctx.session, window: ctx.win, block: ctx.pane.blockId }[scope[1].toLowerCase()];
+        // Never forward a bulk selector. An empty list can mean every pane.
+        if (!expected || (scope[2] ? !Array.isArray(item) || item.length !== 1 || item[0] !== expected : item !== expected)) return false;
+      }
+      if (!check(item, depth + 1)) return false;
     }
     return true;
   }

@@ -79,8 +79,11 @@ export function blocksFor(windows) {
   return windows.flatMap(win => collectWindowBlocks(win).map(block => block.block_id));
 }
 
+export const TRANSFER_REQUIREMENT = "Requires Rex API 22 or later";
+
 export async function transferTab(slot, session, windowId, target, follow = true) {
-  if (slot.serverInfo.apiRevision < 22 || !target || !windowId || target === session) return;
+  if (slot.serverInfo.apiRevision < 22) return slot._toast(TRANSFER_REQUIREMENT, "warn");
+  if (!target || !windowId || target === session) return;
   const gen = slot.connGen;
   const index = getSessionWindows(slot.views.get(session)).findIndex(w => getWindowId(w) === windowId);
   if (index < 0) return;

@@ -26,7 +26,7 @@ The browser handles window activation, display refresh and native select popups.
 
 ## Test environments
 
-Run the commands in [Quick Start](README.md#quick-start). Chromium covers the full suite including WebGL2, Canvas2D, mobile touch, gateway WebSockets, and axe checks. The same desktop, workspace and mobile tests run in WebKit and Firefox. Engines without WebGL2 must retain the Canvas2D fallback. WebKit uses synthetic touch lists where its JavaScript Touch constructor is unavailable, plus Playwright taps. All three engines exercise two WebSockets and keyboard-induced viewport offsets. Browser tests use mock hosts or a local protocol fixture. Touch and viewport emulation cannot establish physical keyboard, haptic, GPU or device behavior. A separate Android 16 emulator run with Chrome 133 opened two slots and the Android keyboard, checked the grid against the visual viewport, and switched focus without changing the inactive terminal grid. See the [device checklist](README.md#mobile-keyboards) for manual checks.
+Run the commands in [Quick Start](README.md#quick-start). Chromium covers the full suite including WebGL2, Canvas2D, mobile touch, gateway WebSockets, and axe checks. The same desktop, workspace and mobile tests run in WebKit and Firefox. Engines without WebGL2 must retain the Canvas2D fallback. Run `xvfb-run -a npm run test:e2e -- --firefox-webgl` with Mesa on Linux to exercise Firefox with WebGL2 as well. The test fails if this context is unavailable. WebKit uses synthetic touch lists where its JavaScript Touch constructor is unavailable, plus Playwright taps. All three engines exercise two WebSockets and keyboard-induced viewport offsets. Browser tests use mock hosts or a local protocol fixture. The browser and server integration tests run separately. Touch and viewport emulation cannot establish physical keyboard, haptic, GPU or device behavior. A separate Android 16 emulator run with Chrome 133 opened two slots and the Android keyboard, checked the grid against the visual viewport, and switched focus without changing the inactive terminal grid. It also checks live font weight, cursor blinking and moving a tab to the next session. See the [device checklist](README.md#mobile-keyboards) for manual checks.
 
 ### Android Chrome
 
@@ -43,7 +43,7 @@ adb reverse --remove tcp:19368
 
 ### Command-only SSH
 
-Use rootless Podman and an installed Rex 1.0.1 binary compatible with Ubuntu 24.04. The container has only loopback networking. It creates temporary SSH keys and starts its own Rex and OpenSSH servers. The test compares the server's instance ID before and after forwarding, and checks that other users cannot access the local socket.
+Use rootless Podman and an installed Rex 1.0.1 binary compatible with Ubuntu 24.04. Repeat with the [checksum-pinned preview.3 binary](https://github.com/shuv1337/rex-rune/blob/v0.21.0/docs/server-api41.md) mounted in its place to exercise revision 41. The integration test sends the web client’s actual session, tab transfer and close payloads through the Rex CLI to a temporary server and verifies the resulting windows. The container has only loopback networking. It creates temporary SSH keys and starts its own Rex and OpenSSH servers. The test compares the server's instance ID before and after forwarding, and checks that other users cannot access the local socket.
 
 ```sh
 podman build -t localhost/rex-fixture:check tests/integration

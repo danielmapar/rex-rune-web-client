@@ -243,9 +243,12 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const { port } = server.address();
 
 const webkit = process.argv.includes("--webkit");
-const firefox = process.argv.includes("--firefox");
+const firefoxGL = process.argv.includes("--firefox-webgl");
+const firefox = firefoxGL || process.argv.includes("--firefox");
 const workspaceOnly = process.argv.includes("--workspace");
-const browser = firefox ? await playwright.firefox.launch() : webkit ? await playwright.webkit.launch({
+const browser = firefox ? await playwright.firefox.launch(firefoxGL ? {
+  headless: false, firefoxUserPrefs: { "webgl.force-enabled": true },
+} : {}) : webkit ? await playwright.webkit.launch({
   executablePath: process.env.WEBKIT_EXECUTABLE_PATH,
 }) : await playwright.chromium.launch(process.argv.includes("--chrome") ? {
   channel: "chrome", headless: true, args: ["--enable-gpu", "--use-gl=angle", "--use-angle=gl", "--ozone-platform=x11"],
@@ -306,6 +309,7 @@ async function runDesktopSuites() {
 
   const hasGL = await page.evaluate(() => Boolean(document.createElement("canvas").getContext("webgl2")));
   if (!webkit && !firefox) assert.ok(hasGL, "Chromium must exercise WebGL2");
+  if (firefoxGL) assert.ok(hasGL, "Firefox WebGL2 required for --firefox-webgl");
   console.log("Desktop renderer", hasGL ? "WebGL2" : "Canvas2D fallback");
 
   await runStep("1. Zero literal 'null'/'undefined' & canonical Rex rev-31 tab names", async () => {
@@ -1202,6 +1206,17 @@ async function runDesktopSuites() {
       app._handleBlockLifecycle({ type: "block.geometry", block_id: bid, cols: 50, rows: 46 });
       app._handlePtyOutput(bid, new TextEncoder().encode("\x1b[?25h\x1b[2J\x1b[3;1H$ top-prompt"));
     });
+    // A local font change must not resize a terminal owned by a different client.
+    assert.deepEqual(await panPage.evaluate(() => {
+      const slot = window.__rexRuneApp;
+      const pane = slot.panes.get(slot.focusedBlockId);
+      const original = slot.settings.fontWeight;
+      slot._updateSettings({ fontWeight: 500 });
+      slot.fitAllVisiblePanes();
+      const result = [pane.renderer.weight, pane.cols, pane.rows, pane.remoteCols, pane.remoteRows];
+      slot._updateSettings({ fontWeight: original });
+      return result;
+    }), [500, 50, 46, 50, 46]);
     await panPage.setViewportSize({ width: 820, height: 500 });
     await panPage.waitForTimeout(80);
     const shrinkAndVisibleShell = await panPage.evaluate(() => {

@@ -201,6 +201,9 @@ test("a whole inventory has one deadline even when probes ignore abort", async (
   assert.ok(performance.now() - start < 300);
   await discover([{ id: "other" }]);
   assert.equal(calls, 4);
+  assert.equal(discover.stalled, 4);
+  discover.reset();
+  assert.equal(discover.stalled, 0);
 });
 
 test("saturated discovery waits fairly and a supervisor can replace stopped workers", async () => {

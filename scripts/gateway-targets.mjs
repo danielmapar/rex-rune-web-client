@@ -100,6 +100,11 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     return output;
   }
 
+  // A timed-out probe still occupies a slot until its worker stops.
+  Object.defineProperty(discover, "stalled", {
+    get: () => [...running].filter(job => job.signal.aborted).length,
+  });
+
   // For the gateway supervisor after it terminates unresponsive probe workers.
   // Old callbacks must never resolve or populate an entry in a new generation.
   discover.reset = () => {

@@ -1,6 +1,6 @@
 import * as chrome from "./chrome.js";
 import { ConfigController } from "./config.js";
-import { blocksFor, CloseHistory, transferTab } from "./closing.js";
+import { blocksFor, CloseHistory, transferTab, TRANSFER_REQUIREMENT } from "./closing.js";
 // Full Rex Rune Web Workspace Orchestrator.
 // Combines Rust WASM SIMD128 VT core + Zero-Copy WebGL2 Instanced Renderer +
 // Rex 1.0.1 API Revision 31 transport + right-click menus, inline tab rename,
@@ -175,6 +175,8 @@ export class RexRuneWorkspace {
   constructor(container, options = {}, slots = new WorkspaceSlots(container), initialTarget = null) {
     this.slots = slots;
     this.cursorClock = new CursorClock();
+    this._motionChanged = () => this.slots.requestFrame();
+    this.cursorClock.reduced.addEventListener("change", this._motionChanged);
     this.windowFocused = document.hasFocus() && !document.hidden;
     this.container = container;
     this.options = options;
@@ -2770,6 +2772,8 @@ export class RexRuneWorkspace {
       },
     }, headerEl, canvasWrap, floatResizeEl);
 
+    const slots = this.slots;
+    let dirty = true;
     const rec = {
       blockId,
       handle,
@@ -2788,7 +2792,11 @@ export class RexRuneWorkspace {
       renderer: null,
       mounted: false,
       floating: false,
-      dirty: true,
+      get dirty() { return dirty; },
+      set dirty(value) {
+        dirty = value;
+        if (value) slots.requestFrame();
+      },
       syncOutput: false,
       syncLatched: false,
       syncTimer: 0,
@@ -2836,6 +2844,7 @@ export class RexRuneWorkspace {
     this._bindFloatingControls(rec);
     this._bindCanvasMouse(rec);
     this.panes.set(blockId, rec);
+    slots.requestFrame();
     return rec;
   }
 
@@ -3883,12 +3892,13 @@ export class RexRuneWorkspace {
       { id: "tab.move_right", label: "Move Tab Right", icon: "chevronRight", shortcut: "ctrl+shift+pagedown", disabled: idx >= wins.length - 1, action: () => this._moveWindow(sessionId, wid, idx + 1) },
       ...(otherSessions.length ? [
         { divider: true },
-        { heading: "Transfer to Session" },
+        { heading: this.serverInfo.apiRevision < 22 ? "Transfer to Session · " + TRANSFER_REQUIREMENT : "Transfer to Session" },
         ...otherSessions.slice(0, 8).map((os, osi) => {
           const osid = getSessionId(os);
           return {
             id: `tab.transfer.${osid}`,
             label: resolveSessionLabel(os, osi),
+            disabled: this.serverInfo.apiRevision < 22,
             icon: "server",
             action: () => this._transferWindow(sessionId, wid, osid),
           };
@@ -4087,7 +4097,7 @@ export class RexRuneWorkspace {
 
   _moveToSession(delta) {
     const index = this.sessions.findIndex(session => getSessionId(session) === this.activeSessionId);
-    if (this.serverInfo.apiRevision < 22) return this._toast("Moving tabs needs Rex API 22 or later.", "warn");
+    if (this.serverInfo.apiRevision < 22) return this._toast(TRANSFER_REQUIREMENT, "warn");
     if (index < 0 || !this.sessions[index + delta]) return this._toast("No adjacent session in this direction.");
     return transferTab(this, this.activeSessionId, this.activeWindowId, getSessionId(this.sessions[index + delta]), false);
   }
@@ -4672,9 +4682,9 @@ export class RexRuneWorkspace {
         if (this.activeWindowId) this._startInlineTabRename(this.activeWindowId);
       } },
       { category: "Tab", label: "Move tab to previous session",
-        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? "Requires Rex API 22 or later" : "", action: () => this._moveToSession(-1) },
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this._moveToSession(-1) },
       { category: "Tab", label: "Move tab to next session",
-        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? "Requires Rex API 22 or later" : "", action: () => this._moveToSession(1) },
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this._moveToSession(1) },
       { category: "Tab", label: "Undo Close", shortcut: "ctrl+shift+u", action: () => this._undoClose() },
       { category: "Pane", label: "Split Pane Right", shortcut: "ctrl+shift+d", action: () => this._splitPane("right") },
       { category: "Pane", label: "Split Pane Down", shortcut: "ctrl+alt+d", action: () => this._splitPane("down") },
@@ -5082,6 +5092,7 @@ export class RexRuneWorkspace {
   _disposeSlot() {
     this.history.reset();
     this.config.reset();
+    this.cursorClock.reduced.removeEventListener("change", this._motionChanged);
     this.slotClosed = true;
     this._closeSlotModals();
     this.connGen++;

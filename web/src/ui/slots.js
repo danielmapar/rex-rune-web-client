@@ -19,18 +19,35 @@ export class WorkspaceSlots {
 
   // Each connection has isolated WASM state, but painting follows one display clock.
   startRendering() {
-    if (this.frameRequest != null) return;
+    if (this.rendering) return;
+    this.rendering = true;
     const url = this.selected?.options.manifestUrl;
     if (url) this.stopUpdates = watchDeployment(this, url);
-    const tick = now => {
-      this.frameRequest = requestAnimationFrame(tick);
+    this.requestFrame();
+  }
+
+  // A quiet terminal with a steady cursor needs no animation frames.
+  // Coalesce writes from all slots and wake only at a blink boundary.
+  requestFrame() {
+    if (!this.rendering || this.frameRequest != null) return;
+    clearTimeout(this.blinkTimer);
+    this.frameRequest = requestAnimationFrame(now => {
+      this.frameRequest = null;
       for (const slot of this.items) slot.renderFrame(now);
-    };
-    this.frameRequest = requestAnimationFrame(tick);
+      const slot = this.selected;
+      const clock = slot?.cursorClock;
+      if (this.frameRequest == null && slot?.active && clock.pane?.overlayActive && clock.pane.mounted) {
+        const half = clock.period / 2;
+        const delay = half - Math.max(0, performance.now() - clock.start) % half;
+        this.blinkTimer = setTimeout(() => this.requestFrame(), Math.ceil(delay));
+      }
+    });
   }
 
   stopRendering() {
+    this.rendering = false;
     this.stopUpdates?.();
+    clearTimeout(this.blinkTimer);
     cancelAnimationFrame(this.frameRequest);
     this.frameRequest = null;
   }
