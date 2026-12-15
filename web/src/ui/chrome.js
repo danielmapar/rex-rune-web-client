@@ -3,14 +3,25 @@ import { resolveSessionLabel, resolveTabLabel, sanitizeDisplayText } from "../pr
 import { TRANSFER_REQUIREMENT } from "./closing.js";
 import { el, icon, setChildren } from "./dom.js";
 
-export function renderToolbar(slot, { preserveFocus = false } = {}) {
-  const prevFocus = preserveFocus && document.activeElement instanceof HTMLElement && slot.toolbarEl.contains(document.activeElement)
-    ? {
-        ctl: document.activeElement.getAttribute("data-rr-ctl"),
-        winId: document.activeElement.closest("[data-window-id]")?.getAttribute("data-window-id") || null,
-        isClose: document.activeElement.classList.contains("rr-tab-close"),
-      }
-    : null;
+// Rebuilds replace controls. Match by stable identity, never by list
+// position or a label supplied by the server. A removed control must
+// not silently turn the next Enter into a command in the shell.
+function rememberControl(root, fallback) {
+  const active = document.activeElement;
+  if (!root.contains(active)) return;
+  const tab = active.closest("[data-window-id]");
+  const key = ["data-rr-ctl", "data-session-id", "data-window-id", "aria-label"].find(attr => active.hasAttribute(attr));
+  const selector = key && !tab?.classList.contains("rr-tab")
+    ? `[${key}="${CSS.escape(active.getAttribute(key))}"]`
+    : tab && `[data-window-id="${CSS.escape(tab.dataset.windowId)}"] .${active.classList.contains("rr-tab-close") ? "rr-tab-close" : "rr-tab-main"}`;
+  return () => {
+    const next = selector && root.querySelector(selector);
+    (next && !next.disabled ? next : fallback())?.focus({ preventScroll: true });
+  };
+}
+
+export function renderToolbar(slot, { preserveFocus = true } = {}) {
+  const restore = preserveFocus && rememberControl(slot.toolbarEl, () => slot.toolbarEl.querySelector("[data-rr-ctl=settings-btn]"));
 
   const view = slot._activeView();
   const wins = getSessionWindows(view);
@@ -176,7 +187,7 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
       disabled: slot.connState !== "connected" || !slot.activeSessionId,
       "aria-label": "New tab",
       title: "New tab (Ctrl+Alt+T)",
-      onClick: () => slot._newWindow(slot.activeSessionId),
+      onClick: ev => { ev.currentTarget.blur(); slot._newWindow(slot.activeSessionId); },
     }, icon("plus", 14)),
   );
 
@@ -253,7 +264,7 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
       "data-rr-ctl": "undo-close",
       "aria-label": "Undo close",
       title: "Undo close (Ctrl+Shift+U)",
-      onClick: () => slot._undoClose(),
+      onClick: ev => { ev.currentTarget.blur(); slot._undoClose(); },
     }, icon("undo", 14)) : null,
     el("button", {
       type: "button",
@@ -262,7 +273,7 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
       disabled: !hasPane,
       "aria-label": "Split pane right",
       title: "Split right (Ctrl+Shift+D)",
-      onClick: () => slot._splitPane("right"),
+      onClick: ev => { ev.currentTarget.blur(); slot._splitPane("right"); },
     }, icon("splitH", 14)),
     el("button", {
       type: "button",
@@ -271,7 +282,7 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
       disabled: !hasPane,
       "aria-label": "Split pane down",
       title: "Split down (Ctrl+Alt+D)",
-      onClick: () => slot._splitPane("down"),
+      onClick: ev => { ev.currentTarget.blur(); slot._splitPane("down"); },
     }, icon("splitV", 14)),
     el("button", {
       type: "button",
@@ -308,16 +319,7 @@ export function renderToolbar(slot, { preserveFocus = false } = {}) {
   slot._updateCopyChip(slot.panes.get(slot.focusedBlockId));
   slot._revealTab();
 
-  if (prevFocus && !slot.inlineRenameWindowId) {
-    let restore = null;
-    if (prevFocus.ctl) {
-      restore = slot.toolbarEl.querySelector(`[data-rr-ctl="${CSS.escape(prevFocus.ctl)}"]`);
-    } else if (prevFocus.winId) {
-      const cls = prevFocus.isClose ? ".rr-tab-close" : ".rr-tab-main";
-      restore = slot.toolbarEl.querySelector(`[data-window-id="${CSS.escape(prevFocus.winId)}"] ${cls}`);
-    }
-    if (restore && !restore.disabled) restore.focus({ preventScroll: true });
-  }
+  if (restore && !slot.inlineRenameWindowId) restore();
 }
 
 export function renderSidebar(slot) {
@@ -325,10 +327,12 @@ export function renderSidebar(slot) {
   slot.sidebarBackdropEl.hidden = !slot.settings.sidebarOpen;
   if (!slot.settings.sidebarOpen) return;
 
+  const restore = rememberControl(slot.sidebarHeadEl, () => slot.sidebarFilterInput);
   const segs = el("div", { class: "rr-seg", role: "tablist", "aria-label": "Sidebar mode" },
     el("button", {
       type: "button",
       role: "tab",
+      "data-rr-ctl": "group-sessions",
       "aria-selected": String(slot.settings.sidebarTab === "sessions"),
       class: `rr-seg-btn${slot.settings.sidebarTab === "sessions" ? " active" : ""}`,
       text: "By session",
@@ -337,6 +341,7 @@ export function renderSidebar(slot) {
     el("button", {
       type: "button",
       role: "tab",
+      "data-rr-ctl": "group-state",
       "aria-selected": String(slot.settings.sidebarTab === "state"),
       class: `rr-seg-btn${slot.settings.sidebarTab === "state" ? " active" : ""}`,
       text: "By priority",
@@ -358,6 +363,7 @@ export function renderSidebar(slot) {
     }, icon("plus", 14)),
   );
 
+  restore?.();
   if (slot.sidebarFilterInput.value !== slot.sidebarFilter) {
     slot.sidebarFilterInput.value = slot.sidebarFilter;
   }
@@ -366,7 +372,7 @@ export function renderSidebar(slot) {
 
 export function renderSidebarBody(slot) {
   if (!slot.sidebarBodyEl) return;
-  const restore = slot.sidebarBodyEl.contains(document.activeElement) && document.activeElement.dataset.windowId;
+  const restore = rememberControl(slot.sidebarBodyEl, () => slot.sidebarFilterInput);
   const q = slot.sidebarFilter.trim().toLowerCase();
   const online = slot.connState === "connected";
   const host = el("div", { class: "rr-side-host" },
@@ -374,7 +380,7 @@ export function renderSidebarBody(slot) {
     el("span", { class: online ? "rr-muted-sm" : "rr-chip warn", text: online ? "Connected" : "Offline" }));
   const show = nodes => {
     setChildren(slot.sidebarBodyEl, host, ...nodes);
-    if (restore) slot._restoreActivityRow();
+    restore?.();
   };
 
   if (slot.settings.sidebarTab === "state") {

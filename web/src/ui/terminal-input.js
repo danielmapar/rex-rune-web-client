@@ -1,4 +1,6 @@
-import { containsControlChars } from "../protocol.js";
+import { rexRpc } from "../rex-schema.js";
+import { MODE_BRACKETED_PASTE } from "../wasm-bridge.js";
+import { containsControlChars, needsPasteConfirm, sanitizePasteText } from "../protocol.js";
 
 // Translate the browser's overlapping key, edit and composition streams into
 // one terminal operation per edit. An edit belongs to the pane where it began.
@@ -214,5 +216,109 @@ export class TerminalInput {
     this.reset();
     clearTimeout(this.echoTimer);
     clearTimeout(this.commitTimer);
+  }
+
+  // Own the same input queue from the first clipboard read to the gateway
+  // reply. Manual entry and confirmation start a fresh input epoch.
+  async paste(blockId, rawText) {
+    const { app } = this;
+    const { config } = app;
+    const ctx = app._inputContext();
+    if (!blockId || !ctx || ctx.pane.blockId !== blockId || ctx.copy) return;
+    const epoch = app.slots.selectionEpoch;
+    const ready = () => app.slots.selectionEpoch === epoch && app._sameDestination(ctx) &&
+      app._isPaneReadyForInput(ctx.pane) && app._isBlockVisible(blockId);
+    const reject = () => app._rejectInput(blockId);
+    const busy = () => {
+      if (!config.pending) return false;
+      if (config.pending.ctx.pane === ctx.pane) config.discard(config.pending);
+      reject();
+      return true;
+    };
+    if (!ready()) return reject();
+    if (busy()) return;
+    const hold = input => config.hold(input, () => app._validInput(input) && ready());
+    const close = () => {
+      app._activePasteModalBlockId = null;
+      app._restoreTerminalFocus();
+    };
+    let pending;
+    if (rawText === undefined) {
+      pending = hold(ctx);
+      try {
+        rawText = await navigator.clipboard.readText();
+      } catch {
+        rawText = null;
+      }
+      if (config.pending !== pending) return;
+      if (pending.failed || !pending.current() || !rawText) {
+        if (pending.queue.length) config.discard(pending);
+        const manual = rawText === null && pending.current() && !pending.failed && !pending.queue.length;
+        config.pending = null;
+        if (!manual) return reject();
+        app._activePasteModalBlockId = blockId;
+        app.modals.openManualPaste({
+          onSubmit: value => ready() ? this.paste(blockId, value) : reject(),
+          onClose: close,
+        });
+        return;
+      }
+    }
+    const { text, stripped } = sanitizePasteText(rawText);
+    const confirm = stripped || (app.settings.confirmPaste && needsPasteConfirm(text, stripped));
+    if (pending && (!text || confirm)) {
+      config.pending = null;
+      // Do not replay keys typed before a safety prompt appeared.
+      if (pending.queue.length) {
+        config.discard(pending);
+        return reject();
+      }
+      pending = null;
+    }
+    if (!text) return reject();
+    const send = async () => {
+      if (!pending) {
+        const input = app._inputContext();
+        if (!input || input.copy || !ready()) return reject();
+        if (busy()) return;
+        pending = hold(input);
+      }
+      app._markOperatorActivity();
+      try {
+        await app._rpc(rexRpc.blockPaste(ctx.session, blockId, text));
+      } catch (err) {
+        // Raw bytes are safe only after an explicit unsupported response.
+        // A timeout or lost reply may already have applied the paste.
+        if (config.pending !== pending) {
+          if (app._isReauthBuffering(blockId)) app._poisonReauthBuffer(blockId);
+          return;
+        }
+        if (pending.current() && !err?.unconfirmed && ["method_not_allowed", "unsupported"].includes(err?.code)) {
+          const bracketed = app.wasm.cursorAndModes(ctx.pane.handle).modes & MODE_BRACKETED_PASTE;
+          pending.queue.unshift([bracketed ? `\x1b[200~${text}\x1b[201~` : text, true]);
+        } else {
+          pending.failed = true;
+          app._toast("Paste failed. Check the terminal before continuing.", "warn");
+        }
+      }
+      config.release(pending);
+      if (pending.failed || pending.queue.length) app._rejectInput(blockId);
+    };
+    if (confirm) {
+      const lines = text.split(/\r?\n/).length;
+      const warnNote = stripped ? " Unsafe escape/control characters were removed." : "";
+      app._activePasteModalBlockId = blockId;
+      app.modals.openConfirm({
+        title: stripped ? "Confirm Sanitized Paste" : "Confirm Multiline Paste",
+        message: `Paste ${text.length} characters across ${lines} lines into the active terminal?${warnNote}`,
+        cancelLabel: "Cancel",
+        confirmLabel: "Paste",
+        danger: false,
+        onConfirm: send,
+        onClose: close,
+      });
+    } else {
+      send();
+    }
   }
 }

@@ -123,6 +123,7 @@ export class ConfigController {
   }
 
   reset() {
+    if (this.pending) this.discard(this.pending);
     this.version++;
     this.pending = null;
     this.relay = null;
@@ -328,7 +329,7 @@ export class ConfigController {
       if (relay && c.relay === relay) c.relay = null;
       if ((pending.failed || pending.queue.length) && !host.slotClosed) {
         if (current() && host.modals) host.modals.openInterrupted(() => host._restoreTerminalFocus());
-        else host._toast("Input discarded during Rex action. Check the command before continuing.", "warn");
+        else this.discard(pending);
       }
     }
   }
@@ -347,6 +348,8 @@ export class ConfigController {
       if (!this.slot._sendPtyInput(pending.ctx.pane.blockId, data, { follow })) break;
       pending.queue.shift();
     }
+    // Navigation or transport loss can invalidate a remaining suffix.
+    if (pending.queue.length) this.discard(pending);
   }
 
   buffer(block, data, follow) {
@@ -364,7 +367,7 @@ export class ConfigController {
     if (p.failed) return;
     p.queue = [];
     p.failed = true;
-    this.slot._toast("Input discarded during Rex action.", "warn");
+    this.slot._toast("Input discarded. Check the command before continuing.", "warn");
   }
 
   async requested({ call_id, server, method, args }) {

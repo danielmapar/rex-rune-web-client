@@ -21,7 +21,6 @@ import {
   EV_SYNC_ACTIVE,
   EV_TITLE,
   MODE_APP_CURSOR,
-  MODE_BRACKETED_PASTE,
   MODE_CURSOR_VISIBLE,
   MODE_MOUSE_ANY,
   MODE_MOUSE_BUTTON,
@@ -49,14 +48,12 @@ import {
   encodeKeyEvent,
   hasEmbeddedCredentials,
   isSafeTerminalLink,
-  needsPasteConfirm,
   normalizeActivityState,
   normalizeProgressState,
   parseOsc7501,
   resolveSessionLabel,
   resolveTabLabel,
   sanitizeDisplayText,
-  sanitizePasteText,
   shellQuoteArg,
 } from "../protocol.js";
 import { REX_THEMES, applyThemeCssVars, getThemeById } from "../themes.js";
@@ -291,8 +288,8 @@ export class RexRuneWorkspace {
     this.palette = new PaletteController(this.rootEl);
     this.modals = new ModalController(this.rootEl, () => this._resetInput());
 
-    this._applySettingsToDom();
-    this._bindGlobalEvents();
+    this.#applySettingsToDom();
+    this.#bindGlobalEvents();
     this._paintFocus();
     this._init();
   }
@@ -369,7 +366,7 @@ export class RexRuneWorkspace {
     this.keyBar = new MobileKeyBar({
       getSettings: () => this.settings,
       isSelected: () => this.slots.selected === this,
-      isKeyboardOpen: () => this._keyboardVisible(),
+      isKeyboardOpen: () => this.#keyboardVisible(),
       context: id => {
         this.input.stopRepeat();
         this.input.clearWord();
@@ -451,17 +448,17 @@ export class RexRuneWorkspace {
     if (this.keyBar.coarse && !this.keyboardOpen && document.activeElement === this.imeEl) this.imeEl.blur();
     this._keyboardWanted = true;
     this.imeEl.focus({ preventScroll: true });
-    this._scheduleVisualViewportSync();
+    this.#scheduleVisualViewportSync();
   }
 
-  _keyboardVisible() {
+  #keyboardVisible() {
     // Floating keyboards and pinch zoom may not produce a measurable inset.
     // An observed return to full height clears the intent even if focus stays.
     return this.keyboardOpen || (this._keyboardWanted && document.activeElement === this.imeEl);
   }
 
   _toggleKeyboard() {
-    if (!this._keyboardVisible()) return this._showKeyboard();
+    if (!this.#keyboardVisible()) return this._showKeyboard();
     this._keyboardWanted = false;
     this._resetInput();
     this.rootEl.focus({ preventScroll: true }); // retain hardware keyboard routing
@@ -473,7 +470,7 @@ export class RexRuneWorkspace {
     else this.rootEl.focus({ preventScroll: true });
   }
 
-  _scheduleVisualViewportSync() {
+  #scheduleVisualViewportSync() {
     if (this.slotClosed || this._vvRaf) return;
     this._vvRaf = requestAnimationFrame(() => {
       this._vvRaf = 0;
@@ -564,7 +561,7 @@ export class RexRuneWorkspace {
       const act = this.wasm.copyModeKey(pane.handle, key, ctrlKey);
       this._updateCopyChip(pane);
       if (pane.panOverflowY || pane.panOverflowX) {
-        this._followForeignPaneCursor(pane, { revealCursor: true });
+        this.#followForeignPaneCursor(pane, { revealCursor: true });
       }
       pane.dirty = true;
       if (act === COPY_ACT_YANK) {
@@ -610,16 +607,16 @@ export class RexRuneWorkspace {
     }
   }
 
-  _bindGlobalEvents() {
-    this._onKeyDown = (ev) => this._handleGlobalKeyDown(ev);
+  #bindGlobalEvents() {
+    this._onKeyDown = (ev) => this.#handleGlobalKeyDown(ev);
     this._onMouseUp = (ev) => {
       if (!this.active || this.slots.selected !== this) return;
       if (ev.button === 3) {
         ev.preventDefault();
-        this._navigateHistory(-1);
+        this.#navigateHistory(-1);
       } else if (ev.button === 4) {
         ev.preventDefault();
-        this._navigateHistory(1);
+        this.#navigateHistory(1);
       }
     };
     this._scheduleFit = () => {
@@ -633,16 +630,16 @@ export class RexRuneWorkspace {
         this._revealAfterFit = null;
         if (pane?.mounted && pane.blockId === this.focusedBlockId && !this._isCopyMode(pane)) {
           this.wasm.scrollToBottom(pane.handle);
-          this._followForeignPaneCursor(pane, { revealCursor: true });
+          this.#followForeignPaneCursor(pane, { revealCursor: true });
           pane.dirty = true;
         }
       });
     };
     this._onVisualViewportChange = () => {
-      this._scheduleVisualViewportSync();
+      this.#scheduleVisualViewportSync();
       this._scheduleFit();
       clearTimeout(this._settleTimer);
-      this._settleTimer = setTimeout(() => this._scheduleVisualViewportSync(), 350);
+      this._settleTimer = setTimeout(() => this.#scheduleVisualViewportSync(), 350);
     };
     this._onFocusChange = ev => {
       if (ev.type === "focusin" && ev.target !== this.imeEl && !this.keyBar.el.contains(ev.target)) this._resetInput();
@@ -695,7 +692,7 @@ export class RexRuneWorkspace {
     window.addEventListener("keydown", this._onKeyDown, true);
     window.addEventListener("mouseup", this._onMouseUp);
     window.addEventListener("resize", this._onVisualViewportChange);
-    this._scheduleVisualViewportSync();
+    this.#scheduleVisualViewportSync();
     if (typeof window !== "undefined" && window.visualViewport) {
       window.visualViewport.addEventListener("resize", this._onVisualViewportChange);
       window.visualViewport.addEventListener("scroll", this._onVisualViewportChange);
@@ -939,7 +936,7 @@ export class RexRuneWorkspace {
     return null;
   }
 
-  _canResizeBlock(blockId) {
+  #canResizeBlock(blockId) {
     const meta = this._findBlockMeta(blockId);
     if (!meta?.owner) return true;
     // Fail closed when a pane has an explicit owner and our client_id is not yet known!
@@ -968,7 +965,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _setViewportScroll(pane, left, top) {
+  #setViewportScroll(pane, left, top) {
     const vp = pane?.viewportEl;
     if (!vp) return;
     const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
@@ -989,7 +986,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _followForeignPaneCursor(pane, { revealCursor = false, snapBottom = false } = {}) {
+  #followForeignPaneCursor(pane, { revealCursor = false, snapBottom = false } = {}) {
     if (!pane || !pane.mounted || !pane.renderer || !this.wasm) return;
     if (!pane.panOverflowY && !pane.panOverflowX) return;
     const vp = pane.viewportEl;
@@ -1072,7 +1069,7 @@ export class RexRuneWorkspace {
     }
 
     if (Math.abs(targetY - vp.scrollTop) >= 1 || Math.abs(targetX - vp.scrollLeft) >= 1) {
-      this._setViewportScroll(pane, targetX, targetY);
+      this.#setViewportScroll(pane, targetX, targetY);
     } else if (pane.renderer.setPanOffset(vp.scrollLeft, vp.scrollTop)) {
       if (pane.linkTipEl && !pane.linkTipEl.hidden) pane.linkTipEl.hidden = true;
       pane.dirty = true;
@@ -1108,7 +1105,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _syncForeignPaneViewport(pane, { revealCursor = false, snapBottom = false } = {}) {
+  #syncForeignPaneViewport(pane, { revealCursor = false, snapBottom = false } = {}) {
     if (!pane || !pane.mounted || !pane.renderer) return;
     const rect = pane.canvasWrap.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) return;
@@ -1159,9 +1156,9 @@ export class RexRuneWorkspace {
         // DOM re-attach resets vp.scrollTop to 0; restore the saved offset and sync _lastScrollTop
         // BEFORE _followForeignPaneCursor runs so it is never mistaken for a user scroll-up.
         pane._lastScrollTop = vp.scrollTop;
-        this._setViewportScroll(pane, pane.savedPanX, pane.savedPanY);
+        this.#setViewportScroll(pane, pane.savedPanX, pane.savedPanY);
       }
-      this._followForeignPaneCursor(pane, { revealCursor, snapBottom });
+      this.#followForeignPaneCursor(pane, { revealCursor, snapBottom });
       if (pane.renderer?.setPanOffset?.(vp.scrollLeft, vp.scrollTop)) pane.dirty = true;
     } else {
       this._resetPanePan(pane);
@@ -1174,7 +1171,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _recordRemoteGeometry(pane, cols, rows) {
+  #recordRemoteGeometry(pane, cols, rows) {
     const clampedCols = Math.max(2, Math.min(1000, Math.floor(cols)));
     const clampedRows = Math.max(1, Math.min(500, Math.floor(rows)));
     pane._geomGen = (pane._geomGen || 0) + 1;
@@ -1184,16 +1181,16 @@ export class RexRuneWorkspace {
     return { cols: clampedCols, rows: clampedRows };
   }
 
-  _applyRemoteGeometry(pane, cols, rows) {
+  #applyRemoteGeometry(pane, cols, rows) {
     if (!pane || !this.wasm || !(cols >= 2) || !(rows >= 1)) return;
-    const { cols: clampedCols, rows: clampedRows } = this._recordRemoteGeometry(pane, cols, rows);
+    const { cols: clampedCols, rows: clampedRows } = this.#recordRemoteGeometry(pane, cols, rows);
     if (pane.cols !== clampedCols || pane.rows !== clampedRows) {
       this.wasm.resize(pane.handle, clampedCols, clampedRows);
       pane.cols = clampedCols;
       pane.rows = clampedRows;
     }
     if (pane.mounted && pane.renderer) {
-      this._syncForeignPaneViewport(pane);
+      this.#syncForeignPaneViewport(pane);
     }
     pane.dirty = true;
   }
@@ -1222,7 +1219,7 @@ export class RexRuneWorkspace {
         const cols = Number(msg.cols || msg.columns || 0);
         const rows = Number(msg.rows || 0);
         if (cols >= 2 && rows >= 1) {
-          this._applyRemoteGeometry(pane, cols, rows);
+          this.#applyRemoteGeometry(pane, cols, rows);
         }
         pane.dirty = true;
       }
@@ -1232,10 +1229,10 @@ export class RexRuneWorkspace {
       const cols = Number(msg.cols || msg.columns || 0);
       const rows = Number(msg.rows || 0);
       if (pane && cols >= 2 && rows >= 1) {
-        if (!this._canResizeBlock(bid) || pane.hydrating) {
-          this._applyRemoteGeometry(pane, cols, rows);
+        if (!this.#canResizeBlock(bid) || pane.hydrating) {
+          this.#applyRemoteGeometry(pane, cols, rows);
         } else {
-          this._recordRemoteGeometry(pane, cols, rows);
+          this.#recordRemoteGeometry(pane, cols, rows);
         }
       }
     } else if (msg.type === "block.apc") {
@@ -1245,10 +1242,10 @@ export class RexRuneWorkspace {
         const rows = Number(apc.rows || 0);
         const pane = this.panes.get(bid);
         if (pane && cols >= 2 && rows >= 1) {
-          if (!this._canResizeBlock(bid) || pane.hydrating) {
-            this._applyRemoteGeometry(pane, cols, rows);
+          if (!this.#canResizeBlock(bid) || pane.hydrating) {
+            this.#applyRemoteGeometry(pane, cols, rows);
           } else {
-            this._recordRemoteGeometry(pane, cols, rows);
+            this.#recordRemoteGeometry(pane, cols, rows);
           }
         }
       } else if (apc?.type === "child_exited") {
@@ -1264,7 +1261,7 @@ export class RexRuneWorkspace {
         const cols = Number(msg.cols || msg.columns || 0);
         const rows = Number(msg.rows || 0);
         if (cols >= 2 && rows >= 1) {
-          this._recordRemoteGeometry(pane, cols, rows);
+          this.#recordRemoteGeometry(pane, cols, rows);
         }
         pane.hydrating = false;
         pane.hydrated = true;
@@ -1859,7 +1856,7 @@ export class RexRuneWorkspace {
     }
     pane.dirty = true;
     if (pane.mounted && (pane.panOverflowY || pane.panOverflowX) && pane.panFollowBottom) {
-      this._followForeignPaneCursor(pane);
+      this.#followForeignPaneCursor(pane);
     }
 
     if (evMask & (EV_TITLE | EV_BELL | EV_OSC_7501 | EV_OSC_9_4 | EV_CWD | EV_OSC_133 | EV_OSC_7577)) {
@@ -1919,7 +1916,7 @@ export class RexRuneWorkspace {
     return all.find((t) => t.id === this.settings.themeId) || getThemeById("midnight");
   }
 
-  _applySettingsToDom() {
+  #applySettingsToDom() {
     const theme = this._currentTheme();
     applyThemeCssVars(this.rootEl, theme);
     this.rootEl.classList.toggle("rounded", Boolean(this.settings.rounded));
@@ -1934,7 +1931,7 @@ export class RexRuneWorkspace {
     this.imeEl.setAttribute("autocapitalize", "off");
     this.imeEl.setAttribute("spellcheck", String(Boolean(this.settings.autocorrect)));
     this.keyBar.configure();
-    this._scheduleVisualViewportSync();
+    this.#scheduleVisualViewportSync();
 
     for (const pane of this.panes.values()) {
       if (pane.renderer) {
@@ -1960,12 +1957,12 @@ export class RexRuneWorkspace {
     delete shared.sidebarOpen;
     delete shared.sidebarTab;
     for (const slot of this.slots.items) {
-      if (slot === this) slot._applySettingsPatch(patch, options);
-      else if (Object.keys(shared).length) slot._applySettingsPatch(shared, options);
+      if (slot === this) slot.#applySettingsPatch(patch, options);
+      else if (Object.keys(shared).length) slot.#applySettingsPatch(shared, options);
     }
   }
 
-  _applySettingsPatch(patch, { preserveToolbarFocus = true } = {}) {
+  #applySettingsPatch(patch, { preserveToolbarFocus = true } = {}) {
     const rendererChanged = Boolean(patch.renderer && patch.renderer !== this.settings.renderer);
     this.settings = { ...this.settings, ...patch };
     if ("shareConfig" in patch) this.config.clearMode();
@@ -1977,7 +1974,7 @@ export class RexRuneWorkspace {
     if (rendererChanged) {
       for (const pane of this.panes.values()) {
         if (pane.mounted) {
-          this._attachRenderer(pane);
+          this.#attachRenderer(pane);
         } else if (pane.renderer) {
           pane.renderer.dispose();
           pane.renderer = null;
@@ -1987,13 +1984,13 @@ export class RexRuneWorkspace {
     if (rendererChanged || ["themeId", "fontFamily", "fontWeight", "boldWeight", "fontItalic", "fallbackFonts", "fontSize",
       "padding", "lineHeight", "density", "paneHeaders", "rounded", "activePaneOutline", "uiScale", "autocorrect",
       "customThemes", "keyBarMode", "hiddenKeys", "keyOrder", "characters", "customKeys"].some(key => key in patch)) {
-      this._applySettingsToDom();
+      this.#applySettingsToDom();
     } else if (["forceCursor", "cursorShape", "blinkMs", "blinkSpeed"].some(key => key in patch)) {
       this.cursorClock.reset();
       for (const pane of this.panes.values()) pane.dirty = true;
     } else {
       this.keyBar.configure();
-      this._scheduleVisualViewportSync();
+      this.#scheduleVisualViewportSync();
     }
     this._updatePaneHeaders();
     this._renderChrome({ preserveToolbarFocus });
@@ -2011,7 +2008,7 @@ export class RexRuneWorkspace {
     return wins.find((w) => getWindowId(w) === this.activeWindowId) || getActiveWindow(view);
   }
 
-  _isFloatingMinimized(blockId, serverState = "normal") {
+  #isFloatingMinimized(blockId, serverState = "normal") {
     const geom = this.localFloating.get(blockId);
     if (geom && geom.minimizedOverride !== undefined) return Boolean(geom.minimizedOverride);
     return serverState === "minimized" || Boolean(geom?.minimized);
@@ -2023,7 +2020,7 @@ export class RexRuneWorkspace {
     const blk = collectWindowBlocks(win).find((b) => b.block_id === blockId);
     if (!blk) return false;
     if (blk.layerKind === "floating" || this.localFloating.has(blockId)) {
-      return !this._isFloatingMinimized(blockId, blk.layerState);
+      return !this.#isFloatingMinimized(blockId, blk.layerState);
     }
     return true;
   }
@@ -2071,7 +2068,7 @@ export class RexRuneWorkspace {
     this.activity.pruneBlocks(valid);
   }
 
-  _releaseHiddenRenderers() {
+  #releaseHiddenRenderers() {
     // Free GPU/WebGL2 contexts for off-screen tabs while retaining WASM terminal ring buffers!
     for (const pane of this.panes.values()) {
       if (!pane.mounted && pane.renderer) {
@@ -2090,7 +2087,7 @@ export class RexRuneWorkspace {
         for (const b of collectWindowBlocks(win)) {
           if (!b.block_id) continue;
           // Subscribe tiled blocks and ALL visible floating blocks (including restored server-minimized ones!).
-          if ((b.layerKind === "floating" || this.localFloating.has(b.block_id)) && this._isFloatingMinimized(b.block_id, b.layerState)) {
+          if ((b.layerKind === "floating" || this.localFloating.has(b.block_id)) && this.#isFloatingMinimized(b.block_id, b.layerState)) {
             continue;
           }
           ids.add(b.block_id);
@@ -2246,13 +2243,13 @@ export class RexRuneWorkspace {
     });
   }
 
-  _renderAll({ focusTerminal = false, fromSidebar = false } = {}) {
-    this._renderChrome({ preserveToolbarFocus: false });
+  _renderAll({ focusTerminal = false, navigate = false } = {}) {
+    this._renderChrome({ preserveToolbarFocus: !navigate });
     this._renderStage();
     this._updateDocumentTitle();
     this._emitAttentionSummary();
     if (
-      focusTerminal && (fromSidebar || !this.sidebarEl.contains(document.activeElement)) &&
+      focusTerminal && (navigate || !document.activeElement?.closest("button")) &&
       !document.activeElement?.matches("input,textarea,select,[contenteditable],[role=textbox]") &&
       this.focusedBlockId &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
@@ -2306,7 +2303,7 @@ export class RexRuneWorkspace {
     this.onAttentionChange?.(this.getAttentionSummary());
   }
 
-  _renderChrome({ preserveToolbarFocus = false } = {}) {
+  _renderChrome({ preserveToolbarFocus = true } = {}) {
     if (!this.inlineRenameWindowId) {
       this._renderToolbar({ preserveFocus: preserveToolbarFocus });
     }
@@ -2354,7 +2351,7 @@ export class RexRuneWorkspace {
 
     if (!win) {
       this.rootEl.classList.remove("shared-header");
-      this._releaseHiddenRenderers();
+      this.#releaseHiddenRenderers();
       this.floatTrayEl.hidden = true;
       setChildren(this.stageEl, el("div", { class: "rr-stage-empty" },
         el("h3", { text: this.connState === "connected" ? "No active terminal session" : (this.connDetail || "Connecting to Rex…") }),
@@ -2387,11 +2384,11 @@ export class RexRuneWorkspace {
         floatingIds.add(blk.block_id);
         const geom = this._ensureFloatGeom(blk.block_id, fl);
         geom.serverManaged = true;
-        const isMin = this._isFloatingMinimized(blk.block_id, fl.state);
+        const isMin = this.#isFloatingMinimized(blk.block_id, fl.state);
         if (isMin) {
-          minimizedChips.push(this._buildFloatChip(blk.block_id, blk));
+          minimizedChips.push(this.#buildFloatChip(blk.block_id, blk));
         } else {
-          floatNodes.push(this._mountFloatingPane(blk, blocks.length, geom));
+          floatNodes.push(this.#mountFloatingPane(blk, blocks.length, geom));
         }
       }
     }
@@ -2409,16 +2406,16 @@ export class RexRuneWorkspace {
       if (!meta) continue;
       floatingIds.add(bid);
       if (geom.minimized) {
-        minimizedChips.push(this._buildFloatChip(bid, meta));
+        minimizedChips.push(this.#buildFloatChip(bid, meta));
       } else {
-        floatNodes.push(this._mountFloatingPane(meta, blocks.length, geom));
+        floatNodes.push(this.#mountFloatingPane(meta, blocks.length, geom));
       }
     }
 
     const layoutRoot = resolveRenderLayout(win);
-    const filteredTiled = this._pruneFloatingFromLayout(layoutRoot, floatingIds);
+    const filteredTiled = this.#pruneFloatingFromLayout(layoutRoot, floatingIds);
     const tiledEl = filteredTiled
-      ? this._renderLayoutNode(filteredTiled, blocks.length, blockMap)
+      ? this.#renderLayoutNode(filteredTiled, blocks.length, blockMap)
       : el("div", { class: "rr-stage-empty" }, el("p", { class: "rr-muted-sm", text: "All panes in this tab are floating." }));
 
     setChildren(this.stageEl, tiledEl, ...floatNodes);
@@ -2434,7 +2431,7 @@ export class RexRuneWorkspace {
     this.floatTrayEl.hidden = minimizedChips.length === 0;
     setChildren(this.floatTrayEl, ...minimizedChips);
 
-    this._releaseHiddenRenderers();
+    this.#releaseHiddenRenderers();
     this._updatePaneHeaders();
     if (
       this.focusedBlockId &&
@@ -2446,13 +2443,13 @@ export class RexRuneWorkspace {
     queueMicrotask(() => this.fitAllVisiblePanes());
   }
 
-  _pruneFloatingFromLayout(node, floatingIds) {
+  #pruneFloatingFromLayout(node, floatingIds) {
     if (!node || typeof node !== "object") return null;
     if (node.block_id) return floatingIds.has(node.block_id) ? null : node;
     if (node.block?.block_id) return floatingIds.has(node.block.block_id) ? null : node;
     if (node.split) {
-      const before = this._pruneFloatingFromLayout(node.split.before, floatingIds);
-      const after = this._pruneFloatingFromLayout(node.split.after, floatingIds);
+      const before = this.#pruneFloatingFromLayout(node.split.before, floatingIds);
+      const after = this.#pruneFloatingFromLayout(node.split.after, floatingIds);
       if (!before) return after;
       if (!after) return before;
       return { split: { ...node.split, before, after } };
@@ -2460,7 +2457,7 @@ export class RexRuneWorkspace {
     return node;
   }
 
-  _parseLayerBounds(layerHint) {
+  #parseLayerBounds(layerHint) {
     if (!layerHint || typeof layerHint !== "object") return null;
     const stageRect = this.stageEl.getBoundingClientRect();
     const sw = Math.max(420, stageRect.width || 900);
@@ -2503,7 +2500,7 @@ export class RexRuneWorkspace {
       const stageRect = this.stageEl.getBoundingClientRect();
       const sw = Math.max(420, stageRect.width || 900);
       const sh = Math.max(300, stageRect.height || 600);
-      const parsed = this._parseLayerBounds(layerHint);
+      const parsed = this.#parseLayerBounds(layerHint);
       const w = parsed ? parsed.width : Math.min(Math.round(sw * 0.62), 560);
       const h = parsed ? parsed.height : Math.min(Math.round(sh * 0.62), 360);
       const offset = (this.localFloating.size % 5) * 26;
@@ -2523,7 +2520,7 @@ export class RexRuneWorkspace {
     } else if (layerHint) {
       // Reconcile cached geometry whenever the authoritative server changes bounds or layer state!
       if (boundsSig !== g.serverBoundsSig) {
-        const parsed = this._parseLayerBounds(layerHint);
+        const parsed = this.#parseLayerBounds(layerHint);
         if (parsed) {
           g.x = parsed.x;
           g.y = parsed.y;
@@ -2541,8 +2538,8 @@ export class RexRuneWorkspace {
     return g;
   }
 
-  _mountFloatingPane(meta, totalBlocks, geom) {
-    const paneEl = this._mountPaneNode(meta, totalBlocks, { floating: true });
+  #mountFloatingPane(meta, totalBlocks, geom) {
+    const paneEl = this.#mountPaneNode(meta, totalBlocks, { floating: true });
     paneEl.style.left = `${Math.round(geom.x)}px`;
     paneEl.style.top = `${Math.round(geom.y)}px`;
     paneEl.style.width = `${Math.round(geom.width)}px`;
@@ -2551,7 +2548,7 @@ export class RexRuneWorkspace {
     return paneEl;
   }
 
-  _buildFloatChip(blockId, meta) {
+  #buildFloatChip(blockId, meta) {
     const pane = this.panes.get(blockId);
     const label = sanitizeDisplayText(meta?.label || pane?.liveTitle || meta?.process, "floating pane");
     return el("button", {
@@ -2571,7 +2568,7 @@ export class RexRuneWorkspace {
     }, icon("float", 12), el("span", { text: label }));
   }
 
-  async _toggleFloatPane(blockId) {
+  async #toggleFloatPane(blockId) {
     if (!blockId) return;
     const g = this.localFloating.get(blockId);
     if (g && g.serverManaged) {
@@ -2614,13 +2611,13 @@ export class RexRuneWorkspace {
     return this._splitPane("right", true);
   }
 
-  _renderLayoutNode(node, totalBlocks, blockMap) {
+  #renderLayoutNode(node, totalBlocks, blockMap) {
     if (!node || typeof node !== "object") return el("div", { class: "rr-split-empty" });
     if (node.block_id) {
-      return this._mountPaneNode(blockMap.get(node.block_id) || node, totalBlocks);
+      return this.#mountPaneNode(blockMap.get(node.block_id) || node, totalBlocks);
     }
     if (node.block && typeof node.block === "object") {
-      return this._mountPaneNode(blockMap.get(node.block.block_id) || node.block, totalBlocks);
+      return this.#mountPaneNode(blockMap.get(node.block.block_id) || node.block, totalBlocks);
     }
 
     // Canonical Rex 1.0.1 rev-31 binary split node: `{ split: { direction, ratio, before, after } }`.
@@ -2632,13 +2629,13 @@ export class RexRuneWorkspace {
       const slotA = el("div", {
         class: "rr-split-child",
         style: { flexGrow: String(ratio), flexBasis: "0" },
-      }, this._renderLayoutNode(sp.before, totalBlocks, blockMap));
+      }, this.#renderLayoutNode(sp.before, totalBlocks, blockMap));
       const slotB = el("div", {
         class: "rr-split-child",
         style: { flexGrow: String(1 - ratio), flexBasis: "0" },
-      }, this._renderLayoutNode(sp.after, totalBlocks, blockMap));
+      }, this.#renderLayoutNode(sp.after, totalBlocks, blockMap));
       container.appendChild(slotA);
-      container.appendChild(this._createSplitDivider(axis, container, slotA, slotB, sp));
+      container.appendChild(this.#createSplitDivider(axis, container, slotA, slotB, sp));
       container.appendChild(slotB);
       return container;
     }
@@ -2646,7 +2643,7 @@ export class RexRuneWorkspace {
     // Fallback multi-child array format.
     const children = Array.isArray(node.children) ? node.children : [];
     if (!children.length) return el("div", { class: "rr-split-empty" });
-    if (children.length === 1) return this._renderLayoutNode(children[0], totalBlocks, blockMap);
+    if (children.length === 1) return this.#renderLayoutNode(children[0], totalBlocks, blockMap);
 
     const axis = (node.axis === "vertical" || node.direction === "vertical") ? "vertical" : "horizontal";
     const ratios = Array.isArray(node.ratios) && node.ratios.length === children.length
@@ -2657,17 +2654,17 @@ export class RexRuneWorkspace {
     const slots = children.map((ch, idx) => el("div", {
       class: "rr-split-child",
       style: { flexGrow: String(Math.max(0.1, Number(ratios[idx]) || 1)), flexBasis: "0" },
-    }, this._renderLayoutNode(ch, totalBlocks, blockMap)));
+    }, this.#renderLayoutNode(ch, totalBlocks, blockMap)));
     slots.forEach((slot, idx) => {
       container.appendChild(slot);
       if (idx < slots.length - 1) {
-        container.appendChild(this._createSplitDivider(axis, container, slot, slots[idx + 1], null));
+        container.appendChild(this.#createSplitDivider(axis, container, slot, slots[idx + 1], null));
       }
     });
     return container;
   }
 
-  _createSplitDivider(axis, container, slotA, slotB, splitObj) {
+  #createSplitDivider(axis, container, slotA, slotB, splitObj) {
     return el("div", {
       class: `rr-divider axis-${axis}`,
       role: "separator",
@@ -2834,14 +2831,14 @@ export class RexRuneWorkspace {
       }
     }, { passive: true });
 
-    this._bindFloatingControls(rec);
-    this._bindCanvasMouse(rec);
+    this.#bindFloatingControls(rec);
+    this.#bindCanvasMouse(rec);
     this.panes.set(blockId, rec);
     slots.requestFrame();
     return rec;
   }
 
-  _bindFloatingControls(pane) {
+  #bindFloatingControls(pane) {
     // Drag floating pane by header (ignoring clicks on buttons inside the header).
     pane.headerEl.addEventListener("pointerdown", (ev) => {
       if (!pane.floating || ev.button !== 0) return;
@@ -2918,13 +2915,13 @@ export class RexRuneWorkspace {
     });
   }
 
-  _swapPaneCanvas(pane) {
+  #swapPaneCanvas(pane) {
     pane.canvasAbort?.abort();
     const fresh = el("canvas", { class: "rr-pane-canvas" });
     pane.canvas.replaceWith(fresh);
     pane.canvas = fresh;
     pane.canvasUsed = false;
-    this._bindCanvasMouse(pane);
+    this.#bindCanvasMouse(pane);
     return fresh;
   }
 
@@ -2932,7 +2929,7 @@ export class RexRuneWorkspace {
     if (!pane || !pane.mounted) return;
     pane.renderer?.dispose();
     pane.renderer = null;
-    const canvas = this._swapPaneCanvas(pane);
+    const canvas = this.#swapPaneCanvas(pane);
     pane.canvasUsed = true;
     pane.renderer = new Canvas2DTerminalRenderer(canvas, {
       theme: this._currentTheme(),
@@ -2940,21 +2937,21 @@ export class RexRuneWorkspace {
     });
     pane.dirty = true;
     if (pane.hydrating) {
-      this._syncForeignPaneViewport(pane);
+      this.#syncForeignPaneViewport(pane);
     } else {
       this.fitAllVisiblePanes();
     }
   }
 
-  _attachRenderer(pane) {
+  #attachRenderer(pane) {
     // Always swap in a fresh <canvas> if a context was EVER acquired on this element
-    // (including after _releaseHiddenRenderers() called WEBGL_lose_context -> R2-P1-1 / P1-05!).
+    // (including after #releaseHiddenRenderers() called WEBGL_lose_context -> R2-P1-1 / P1-05!).
     if (pane.renderer) {
       pane.renderer.dispose();
       pane.renderer = null;
-      this._swapPaneCanvas(pane);
+      this.#swapPaneCanvas(pane);
     } else if (pane.canvasUsed) {
-      this._swapPaneCanvas(pane);
+      this.#swapPaneCanvas(pane);
     }
     const theme = this._currentTheme();
     const opts = {
@@ -2974,18 +2971,18 @@ export class RexRuneWorkspace {
         }, { once: true, signal: pane.canvasAbort?.signal });
         return;
       } catch {
-        this._swapPaneCanvas(pane);
+        this.#swapPaneCanvas(pane);
       }
     }
     pane.canvasUsed = true;
     pane.renderer = new Canvas2DTerminalRenderer(pane.canvas, opts);
   }
 
-  _mountPaneNode(meta, totalBlocks, { floating = false } = {}) {
+  #mountPaneNode(meta, totalBlocks, { floating = false } = {}) {
     const bid = meta.block_id;
     let pane = this.panes.get(bid);
     if (!pane) pane = this._createPaneRecord(bid);
-    if (!pane.renderer) this._attachRenderer(pane);
+    if (!pane.renderer) this.#attachRenderer(pane);
     pane.mounted = true;
     pane.floating = floating;
     pane.el.classList.toggle("floating", floating);
@@ -3003,7 +3000,7 @@ export class RexRuneWorkspace {
     return pane.el;
   }
 
-  _bindCanvasMouse(pane) {
+  #bindCanvasMouse(pane) {
     pane.canvasAbort?.abort();
     const ac = new AbortController();
     pane.canvasAbort = ac;
@@ -3020,7 +3017,7 @@ export class RexRuneWorkspace {
       if (ev.button === 0 && (ev.ctrlKey || ev.metaKey)) {
         const link = this.wasm.hyperlinkAt(pane.handle, row, col);
         if (link && isSafeTerminalLink(link)) {
-          this._openTerminalLink(link);
+          this.#openTerminalLink(link);
           return;
         }
       }
@@ -3378,7 +3375,7 @@ export class RexRuneWorkspace {
     }, { passive: true, signal });
   }
 
-  _openTerminalLink(link) {
+  #openTerminalLink(link) {
     if (!isSafeTerminalLink(link)) return;
     if (hasEmbeddedCredentials(link)) {
       this.modals.openConfirm({
@@ -3452,7 +3449,7 @@ export class RexRuneWorkspace {
         countEl.textContent = formatCount(cur, total, trunc);
       }
       if (this._isCopyMode(pane) && (pane.panOverflowY || pane.panOverflowX)) {
-        this._followForeignPaneCursor(pane, { revealCursor: true });
+        this.#followForeignPaneCursor(pane, { revealCursor: true });
       }
       pane.dirty = true;
     };
@@ -3464,7 +3461,7 @@ export class RexRuneWorkspace {
       const trunc = this.wasm.searchTruncated(pane.handle);
       if (idx >= 0) countEl.textContent = formatCount(idx, lastTotal, trunc);
       if (this._isCopyMode(pane) && (pane.panOverflowY || pane.panOverflowX)) {
-        this._followForeignPaneCursor(pane, { revealCursor: true });
+        this.#followForeignPaneCursor(pane, { revealCursor: true });
       }
       pane.dirty = true;
     };
@@ -3581,7 +3578,7 @@ export class RexRuneWorkspace {
             title: `${title} — Double-click to rename`,
             onDblclick: (ev) => {
               ev.stopPropagation();
-              this._promptRenameBlock(bid, title);
+              this.#promptRenameBlock(bid, title);
             },
           }),
           zoomedId === bid ? el("button", {
@@ -3596,14 +3593,14 @@ export class RexRuneWorkspace {
           failedMsg ? el("button", {
             type: "button",
             class: "rr-btn xs primary",
-            onClick: (ev) => { ev.stopPropagation(); this._reconnectBlock(bid); },
+            onClick: (ev) => { ev.stopPropagation(); this.#reconnectBlock(bid); },
           }, icon("refresh", 11), "Retry") : null,
           foreignOwner ? el("button", {
             type: "button",
             class: "rr-btn xs warn",
             title: "Take ownership and fit this terminal to your browser window",
             onMousedown: ev => ev.preventDefault(),
-            onClick: (ev) => { ev.stopPropagation(); this._takeBlockControl([bid]); },
+            onClick: (ev) => { ev.stopPropagation(); this.#takeBlockControl([bid]); },
           }, icon("hand", 11), "Take control") : null,
           pane.floating ? el("button", {
             type: "button",
@@ -3617,7 +3614,7 @@ export class RexRuneWorkspace {
             class: "rr-icon-btn xs",
             "aria-label": "Dock pane",
             title: "Dock pane back into layout",
-            onClick: (ev) => { ev.stopPropagation(); this._toggleFloatPane(bid); },
+            onClick: (ev) => { ev.stopPropagation(); this.#toggleFloatPane(bid); },
           }, icon("dock", 12)) : null,
           el("button", {
             type: "button",
@@ -3709,7 +3706,7 @@ export class RexRuneWorkspace {
       }
       const rect = pane.canvasWrap.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 20) continue;
-      const canResize = this._canResizeBlock(pane.blockId);
+      const canResize = this.#canResizeBlock(pane.blockId);
       if (!canResize) {
         // Foreign-owned panes must NEVER send resize RPCs; keep the owner's remote grid geometry
         // and enable GPU-accelerated scrollable viewport panning whenever the remote grid exceeds
@@ -3721,7 +3718,7 @@ export class RexRuneWorkspace {
           pane.rows = rows;
           this.wasm.resize(pane.handle, cols, rows);
         }
-        this._syncForeignPaneViewport(pane);
+        this.#syncForeignPaneViewport(pane);
         continue;
       }
       this._resetPanePan(pane);
@@ -3751,7 +3748,7 @@ export class RexRuneWorkspace {
         this._rpc(rexRpc.blockResize(this.activeSessionId, pane.blockId, cols, rows))
           .then(() => {
             if (
-              this._canResizeBlock(pane.blockId) &&
+              this.#canResizeBlock(pane.blockId) &&
               !pane.hydrating &&
               pane._geomGen === geomGen &&
               pane._pendingResizeSig === resizeSig
@@ -3815,7 +3812,7 @@ export class RexRuneWorkspace {
       saveStoredSettings(this.slots.settings);
     }
     this._pushHistory(this.activeSessionId, this.activeWindowId);
-    this._renderAll({ focusTerminal: true });
+    this._renderAll({ focusTerminal: true, navigate: true });
     this._syncSubscriptions();
   }
 
@@ -3843,7 +3840,7 @@ export class RexRuneWorkspace {
     void this._rpc(rexRpc.focusWindow(sessionId, windowId)).catch(() => {});
     const view = this.views.get(sessionId);
     if (view) view.active_window_id = windowId;
-    this._renderAll({ focusTerminal: true, fromSidebar: true });
+    this._renderAll({ focusTerminal: true, navigate: true });
     this._syncSubscriptions();
   }
 
@@ -3857,7 +3854,7 @@ export class RexRuneWorkspace {
     this.navIndex = this.navHistory.length - 1;
   }
 
-  _navigateHistory(delta) {
+  #navigateHistory(delta) {
     const nextIdx = this.navIndex + delta;
     if (nextIdx < 0 || nextIdx >= this.navHistory.length) return;
     this.navIndex = nextIdx;
@@ -3882,7 +3879,7 @@ export class RexRuneWorkspace {
         if (sessionId === this.activeSessionId) {
           this._startInlineTabRename(wid);
         } else {
-          this._promptRenameWindow(sessionId, wid, tabName);
+          this.#promptRenameWindow(sessionId, wid, tabName);
         }
       } },
       { id: "tab.pin", label: this.pinned.has(wid) ? "Unpin tab" : "Pin tab", action: () => {
@@ -3925,13 +3922,13 @@ export class RexRuneWorkspace {
       ariaLabel: `Session menu for ${sLabel}`,
       onClose: () => this._restoreTerminalFocus(),
       items: [
-        { id: "sess.rename", label: "Rename Session…", icon: "edit", action: () => this._promptRenameSession(sid, sLabel) },
+        { id: "sess.rename", label: "Rename Session…", icon: "edit", action: () => this.#promptRenameSession(sid, sLabel) },
         { id: "sess.new_tab", label: "New Tab in Session", icon: "plus", action: () => this._newWindow(sid) },
         { divider: true },
         { id: "sess.up", label: "Move Session Up", icon: "chevronUp", disabled: idx <= 0, action: () => this._moveSession(sid, idx - 1) },
         { id: "sess.down", label: "Move Session Down", icon: "chevronDown", disabled: idx >= this.sessions.length - 1, action: () => this._moveSession(sid, idx + 1) },
         { divider: true },
-        { id: "sess.destroy", label: "Destroy Session…", icon: "close", danger: true, action: () => this._requestDestroySession(sid, sLabel) },
+        { id: "sess.destroy", label: "Destroy Session…", icon: "close", danger: true, action: () => this.#requestDestroySession(sid, sLabel) },
       ],
     });
   }
@@ -3957,29 +3954,29 @@ export class RexRuneWorkspace {
         { id: "pane.split_u", label: "Split Up", icon: "splitV", action: () => this._splitPane("up") },
         { id: "pane.new_float", label: "New Floating Pane", icon: "float", action: () => this._newFloatingPane() },
         { divider: true },
-        { id: "pane.rename", label: "Rename Pane…", icon: "edit", action: () => this._promptRenameBlock(blockId, title) },
-        { id: "pane.float_toggle", label: isFloating ? "Dock Pane" : "Float Pane", icon: isFloating ? "dock" : "float", action: () => this._toggleFloatPane(blockId) },
+        { id: "pane.rename", label: "Rename Pane…", icon: "edit", action: () => this.#promptRenameBlock(blockId, title) },
+        { id: "pane.float_toggle", label: isFloating ? "Dock Pane" : "Float Pane", icon: isFloating ? "dock" : "float", action: () => this.#toggleFloatPane(blockId) },
         ...(isFloating ? [{ id: "pane.minimize", label: "Minimize Floating Pane", icon: "minimize", action: () => this._minimizeFloatPane(blockId) }] : []),
         { id: "pane.zoom", label: zoomed ? "Restore Pane Size" : "Zoom Pane", icon: "zoom", shortcut: "ctrl+shift+enter", action: () => this._zoomBlock(blockId) },
         { id: "pane.swap", label: "Swap Panes", icon: "refresh", disabled: !multi, action: () => this._swapBlocks() },
         { id: "pane.detach", label: "Detach Pane", icon: "plus", disabled: !multi, action: () => this._detachBlock(blockId) },
-        { id: "pane.take", label: "Take Control", icon: "hand", action: () => this._takeBlockControl([blockId]) },
+        { id: "pane.take", label: "Take Control", icon: "hand", action: () => this.#takeBlockControl([blockId]) },
         { divider: true },
-        { id: "pane.copy", label: "Copy Selection", icon: "copy", shortcut: "ctrl+shift+c", action: () => this._copySelection(blockId) },
+        { id: "pane.copy", label: "Copy Selection", icon: "copy", shortcut: "ctrl+shift+c", action: () => this.#copySelection(blockId) },
         { id: "pane.paste", label: "Paste", icon: "copy", shortcut: "ctrl+shift+v", action: () => this._pasteFromClipboard(blockId) },
         { id: "pane.find", label: "Find in Scrollback…", icon: "search", shortcut: "ctrl+shift+f", action: () => this._openFindBar(blockId) },
         { id: "pane.copy_mode", label: "Vim Copy Mode", icon: "terminal", shortcut: "ctrl+shift+x", action: () => this._enterCopyMode(blockId) },
         { divider: true },
-        { id: "pane.ports", label: "Listening Ports…", icon: "ports", action: () => this._openPortsModal(blockId, title) },
+        { id: "pane.ports", label: "Listening Ports…", icon: "ports", action: () => this.#openPortsModal(blockId, title) },
         ...(this.capabilities.programResume !== false
-          ? [{ id: "pane.resume", label: "Program Resume History…", icon: "undo", action: () => this._openResumeModal(blockId, title) }]
+          ? [{ id: "pane.resume", label: "Program Resume History…", icon: "undo", action: () => this.#openResumeModal(blockId, title) }]
           : []),
         { id: "pane.insert_path", label: "Insert Remote Path…", icon: "folder", action: () => this._openDirModal(blockId, "insert") },
         { id: "pane.cd_dir", label: "Go to Directory…", icon: "folder", action: () => this._openDirModal(blockId, "cd") },
         { divider: true },
         { id: "pane.clear", label: "Clear Scrollback", icon: "refresh", action: () => { if (pane && this.wasm) { this.wasm.clearScrollback(pane.handle); pane.dirty = true; } } },
         { id: "pane.reset", label: "Reset Terminal", icon: "refresh", action: () => this._resetBlock(blockId) },
-        { id: "pane.reconnect", label: "Reconnect Stream", icon: "refresh", shortcut: "ctrl+shift+r", action: () => this._reconnectBlock(blockId) },
+        { id: "pane.reconnect", label: "Reconnect Stream", icon: "refresh", shortcut: "ctrl+shift+r", action: () => this.#reconnectBlock(blockId) },
         { id: "pane.close", label: "Close Pane", icon: "close", danger: true, action: () => this._requestCloseBlock(blockId, title) },
       ],
     });
@@ -4041,7 +4038,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _promptRenameWindow(sessionId, windowId, current) {
+  #promptRenameWindow(sessionId, windowId, current) {
     this.modals.openTextPrompt({
       title: "Rename Tab",
       label: "Tab name",
@@ -4051,7 +4048,7 @@ export class RexRuneWorkspace {
     });
   }
 
-  _promptRenameSession(sessionId, current) {
+  #promptRenameSession(sessionId, current) {
     this.modals.openTextPrompt({
       title: "Rename Session",
       label: "Session name",
@@ -4072,7 +4069,7 @@ export class RexRuneWorkspace {
     });
   }
 
-  _promptRenameBlock(blockId, current) {
+  #promptRenameBlock(blockId, current) {
     this.modals.openTextPrompt({
       title: "Rename Pane",
       label: "Pane label",
@@ -4111,7 +4108,7 @@ export class RexRuneWorkspace {
     return transferTab(this, session, win, target);
   }
 
-  _moveToSession(delta) {
+  #moveToSession(delta) {
     const index = this.sessions.findIndex(session => getSessionId(session) === this.activeSessionId);
     if (this.serverInfo.apiRevision < 22) return this._toast(TRANSFER_REQUIREMENT, "warn");
     if (index < 0 || !this.sessions[index + delta]) return this._toast("No adjacent session in this direction.");
@@ -4205,7 +4202,7 @@ export class RexRuneWorkspace {
     });
   }
 
-  _requestDestroySession(sessionId, label) {
+  #requestDestroySession(sessionId, label) {
     this.modals.openConfirm({
       title: `Destroy session "${label}"?`,
       message: "This terminates every tab and running program inside this Rex session.",
@@ -4282,7 +4279,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  async _takeBlockControl(blockIds) {
+  async #takeBlockControl(blockIds) {
     if (!this.activeSessionId || !blockIds.length) return;
     const session = this.activeSessionId, gen = this.connGen;
     const current = () => this.active && !this.slotClosed && this.activeSessionId === session && gen === this.connGen;
@@ -4373,7 +4370,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _reconnectBlock(blockId) {
+  #reconnectBlock(blockId) {
     this._markOperatorActivity();
     this._expirePasteModal(blockId);
     this.reauthBufferable.delete(blockId);
@@ -4402,7 +4399,7 @@ export class RexRuneWorkspace {
       this.slots.selected === this && this.slots.selectionEpoch === epoch && this._isBlockVisible(blockId);
   }
 
-  async _openPortsModal(blockId, label) {
+  async #openPortsModal(blockId, label) {
     const current = this._modalGuard(blockId);
     try {
       const res = await this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "ports", {}));
@@ -4420,7 +4417,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  async _openResumeModal(blockId, label) {
+  async #openResumeModal(blockId, label) {
     const current = this._modalGuard(blockId);
     try {
       const res = await this._rpc(rexRpc.blockMethod(this.activeSessionId, blockId, "program_resume_records", {}));
@@ -4487,13 +4484,13 @@ export class RexRuneWorkspace {
     this.wasm.enterCopyMode(pane.handle);
     this._updateCopyChip(pane);
     if (pane.panOverflowY || pane.panOverflowX) {
-      this._followForeignPaneCursor(pane, { revealCursor: true });
+      this.#followForeignPaneCursor(pane, { revealCursor: true });
     }
     pane.dirty = true;
     this._restoreTerminalFocus();
   }
 
-  _copySelection(blockId = this.focusedBlockId) {
+  #copySelection(blockId = this.focusedBlockId) {
     const pane = blockId ? this.panes.get(blockId) : null;
     if (!pane || !this.wasm) return false;
     const text = this.wasm.selectedText(pane.handle);
@@ -4517,103 +4514,8 @@ export class RexRuneWorkspace {
     return this._pasteIntoBlock(blockId);
   }
 
-  // Own the same input queue from the first clipboard read to the gateway
-  // reply. Manual entry and confirmation start a fresh input epoch.
-  async _pasteIntoBlock(blockId, rawText) {
-    const { config } = this;
-    const ctx = this._inputContext();
-    if (!blockId || !ctx || ctx.pane.blockId !== blockId || ctx.copy) return;
-    const epoch = this.slots.selectionEpoch;
-    const ready = () => this.slots.selectionEpoch === epoch && this._sameDestination(ctx) &&
-      this._isPaneReadyForInput(ctx.pane) && this._isBlockVisible(blockId);
-    const reject = () => this._rejectInput(blockId);
-    const busy = () => {
-      if (!config.pending) return false;
-      if (config.pending.ctx.pane === ctx.pane) config.discard(config.pending);
-      reject();
-      return true;
-    };
-    if (!ready()) return reject();
-    if (busy()) return;
-    const hold = input => config.hold(input, () => this._validInput(input) && ready());
-    const close = () => {
-      this._activePasteModalBlockId = null;
-      this._restoreTerminalFocus();
-    };
-    let pending;
-    if (rawText === undefined) {
-      pending = hold(ctx);
-      try {
-        rawText = await navigator.clipboard.readText();
-      } catch {
-        rawText = null;
-      }
-      if (config.pending !== pending) return;
-      if (pending.failed || !pending.current() || !rawText) {
-        const manual = rawText === null && pending.current() && !pending.failed && !pending.queue.length;
-        config.pending = null;
-        if (!manual) return reject();
-        this._activePasteModalBlockId = blockId;
-        this.modals.openManualPaste({
-          onSubmit: value => ready() ? this._pasteIntoBlock(blockId, value) : reject(),
-          onClose: close,
-        });
-        return;
-      }
-    }
-    const { text, stripped } = sanitizePasteText(rawText);
-    const confirm = stripped || (this.settings.confirmPaste && needsPasteConfirm(text, stripped));
-    if (pending && (!text || confirm)) {
-      config.pending = null;
-      // Do not replay keys typed before a safety prompt appeared.
-      if (pending.queue.length) return reject();
-      pending = null;
-    }
-    if (!text) return reject();
-    const send = async () => {
-      if (!pending) {
-        const input = this._inputContext();
-        if (!input || input.copy || !ready()) return reject();
-        if (busy()) return;
-        pending = hold(input);
-      }
-      this._markOperatorActivity();
-      try {
-        await this._rpc(rexRpc.blockPaste(ctx.session, blockId, text));
-      } catch (err) {
-        // Raw bytes are safe only after an explicit unsupported response.
-        // A timeout or lost reply may already have applied the paste.
-        if (this.config.pending !== pending) {
-          if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-          return;
-        }
-        if (pending.current() && !err?.unconfirmed && ["method_not_allowed", "unsupported"].includes(err?.code)) {
-          const bracketed = this.wasm.cursorAndModes(ctx.pane.handle).modes & MODE_BRACKETED_PASTE;
-          pending.queue.unshift([bracketed ? `\x1b[200~${text}\x1b[201~` : text, true]);
-        } else {
-          pending.failed = true;
-          this._toast("Paste failed. Check the terminal before continuing.", "warn");
-        }
-      }
-      this.config.release(pending);
-      if (pending.failed || pending.queue.length) this._rejectInput(blockId);
-    };
-    if (confirm) {
-      const lines = text.split(/\r?\n/).length;
-      const warnNote = stripped ? " Unsafe escape/control characters were removed." : "";
-      this._activePasteModalBlockId = blockId;
-      this.modals.openConfirm({
-        title: stripped ? "Confirm Sanitized Paste" : "Confirm Multiline Paste",
-        message: `Paste ${text.length} characters across ${lines} lines into the active terminal?${warnNote}`,
-        cancelLabel: "Cancel",
-        confirmLabel: "Paste",
-        danger: false,
-        onConfirm: send,
-        onClose: close,
-      });
-    } else {
-      send();
-    }
+  _pasteIntoBlock(blockId, text) {
+    return this.input.paste(blockId, text);
   }
 
   _sendPtyInput(blockId, data, { follow = true } = {}) {
@@ -4632,7 +4534,7 @@ export class RexRuneWorkspace {
       }
       if (follow && (pane.panOverflowY || pane.panOverflowX)) {
         pane.panFollowBottom = true;
-        this._followForeignPaneCursor(pane, { revealCursor: true });
+        this.#followForeignPaneCursor(pane, { revealCursor: true });
       }
       if (!this.transport.sendInput(blockId, data)) {
         if (this._isReauthBuffering(blockId)) {
@@ -4690,24 +4592,24 @@ export class RexRuneWorkspace {
         if (this.activeWindowId) this._startInlineTabRename(this.activeWindowId);
       } },
       { category: "Tab", label: "Move tab to previous session",
-        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this._moveToSession(-1) },
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this.#moveToSession(-1) },
       { category: "Tab", label: "Move tab to next session",
-        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this._moveToSession(1) },
+        disabled: this.serverInfo.apiRevision < 22, detail: this.serverInfo.apiRevision < 22 ? TRANSFER_REQUIREMENT : "", action: () => this.#moveToSession(1) },
       { category: "Tab", label: "Undo Close", shortcut: "ctrl+shift+u", action: () => this._undoClose() },
       { category: "Pane", label: "Split Pane Right", shortcut: "ctrl+shift+d", action: () => this._splitPane("right") },
       { category: "Pane", label: "Split Pane Down", shortcut: "ctrl+alt+d", action: () => this._splitPane("down") },
       { category: "Pane", label: "Split Pane Left", action: () => this._splitPane("left") },
       { category: "Pane", label: "Split Pane Up", action: () => this._splitPane("up") },
       { category: "Pane", label: "New Floating Pane", action: () => this._newFloatingPane() },
-      { category: "Pane", label: "Float / Dock Focused Pane", action: () => this._toggleFloatPane(this.focusedBlockId) },
+      { category: "Pane", label: "Float / Dock Focused Pane", action: () => this.#toggleFloatPane(this.focusedBlockId) },
       { category: "Pane", label: "Zoom / Restore Focused Pane", shortcut: "ctrl+shift+enter", action: () => this._zoomBlock(this.focusedBlockId) },
       { category: "Pane", label: "Swap Panes", action: () => this._swapBlocks() },
       { category: "Pane", label: "Detach Pane", action: () => this._detachBlock(this.focusedBlockId) },
       { category: "Pane", label: "Enter Vim Copy Mode", shortcut: "ctrl+shift+x", action: () => this._enterCopyMode() },
       { category: "Pane", label: "Find in Scrollback", shortcut: "ctrl+shift+f", action: () => this._openFindBar() },
-      { category: "Pane", label: "Listening Ports…", action: () => this.focusedBlockId && this._openPortsModal(this.focusedBlockId, activeLabel) },
+      { category: "Pane", label: "Listening Ports…", action: () => this.focusedBlockId && this.#openPortsModal(this.focusedBlockId, activeLabel) },
       ...(this.capabilities.programResume !== false
-        ? [{ category: "Pane", label: "Program Resume History…", action: () => this.focusedBlockId && this._openResumeModal(this.focusedBlockId, activeLabel) }]
+        ? [{ category: "Pane", label: "Program Resume History…", action: () => this.focusedBlockId && this.#openResumeModal(this.focusedBlockId, activeLabel) }]
         : []),
       { category: "Pane", label: "Insert Remote Path…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "insert") },
       { category: "Pane", label: "Go to Directory…", action: () => this.focusedBlockId && this._openDirModal(this.focusedBlockId, "cd") },
@@ -4781,7 +4683,7 @@ export class RexRuneWorkspace {
 
   // ---- Keyboard Router (Shortcuts -> Copy Mode -> Terminal PTY) ----
 
-  _handleGlobalKeyDown(ev) {
+  #handleGlobalKeyDown(ev) {
     if (!this.active || this.slotClosed || this.slots.selected !== this) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (this.modals.isOpen() || this.palette.isOpen() || this.ctxMenu.isOpen()) return;
@@ -4825,7 +4727,7 @@ export class RexRuneWorkspace {
         // Always consume Ctrl+Shift+C so an empty selection NEVER falls through as ^C (SIGINT)!
         ev.preventDefault();
         ev.stopPropagation();
-        this._copySelection(this.focusedBlockId);
+        this.#copySelection(this.focusedBlockId);
         return;
       }
       ev.preventDefault();
@@ -4870,8 +4772,8 @@ export class RexRuneWorkspace {
       case "client.tab.next":
         if (curIdx >= 0 && curIdx + 1 < wins.length) this._focusWindow(this.activeSessionId, getWindowId(wins[curIdx + 1]));
         break;
-      case "client.tab.move_to_previous_session": this._moveToSession(-1); break;
-      case "client.tab.move_to_next_session": this._moveToSession(1); break;
+      case "client.tab.move_to_previous_session": this.#moveToSession(-1); break;
+      case "client.tab.move_to_next_session": this.#moveToSession(1); break;
       case "client.tab.move_left":
         if (curIdx > 0) this._moveWindow(this.activeSessionId, getWindowId(wins[curIdx]), curIdx - 1);
         break;
@@ -4885,7 +4787,7 @@ export class RexRuneWorkspace {
       case "pane.focus_right":
       case "pane.focus_up":
       case "pane.focus_down":
-        this._focusAdjacentPane(action.replace("pane.focus_", ""));
+        this.#focusAdjacentPane(action.replace("pane.focus_", ""));
         break;
       case "pane.zoom": this._zoomBlock(this.focusedBlockId); break;
       case "pane.actions": {
@@ -4919,7 +4821,7 @@ export class RexRuneWorkspace {
         break;
       }
       case "pane.reconnect":
-        if (this.focusedBlockId) this._reconnectBlock(this.focusedBlockId);
+        if (this.focusedBlockId) this.#reconnectBlock(this.focusedBlockId);
         break;
       case "client.sidebar.toggle":
         this._updateSettings({ sidebarOpen: !this.settings.sidebarOpen });
@@ -4928,8 +4830,8 @@ export class RexRuneWorkspace {
         this._groupActivity(this.settings.sidebarTab === "state" && this.settings.sidebarOpen ? "sessions" : "state");
         break;
       case "client.settings": this._openSettings(); break;
-      case "client.history.back": this._navigateHistory(-1); break;
-      case "client.history.forward": this._navigateHistory(1); break;
+      case "client.history.back": this.#navigateHistory(-1); break;
+      case "client.history.forward": this.#navigateHistory(1); break;
       case "client.zoom.in": this._updateSettings({ uiScale: Math.min(1.5, +((this.settings.uiScale || 1) + 0.1).toFixed(1)) }); break;
       case "client.zoom.out": this._updateSettings({ uiScale: Math.max(0.7, +((this.settings.uiScale || 1) - 0.1).toFixed(1)) }); break;
       case "client.zoom.reset": this._updateSettings({ uiScale: 1.0 }); break;
@@ -4937,7 +4839,7 @@ export class RexRuneWorkspace {
     }
   }
 
-  _focusAdjacentPane(dir) {
+  #focusAdjacentPane(dir) {
     const curPane = this.panes.get(this.focusedBlockId);
     if (!curPane) return;
     const curRect = curPane.el.getBoundingClientRect();
@@ -5076,7 +4978,7 @@ export class RexRuneWorkspace {
   }
 
   refreshThemeAndFit() {
-    for (const slot of this.slots.items) slot._applySettingsToDom();
+    for (const slot of this.slots.items) slot.#applySettingsToDom();
   }
 
   getThemeId() {

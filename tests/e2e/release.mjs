@@ -186,6 +186,54 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await page.reload();
       await page.waitForSelector(".rr-pane-canvas");
     });
+    await step("Redrawing a toolbar or sidebar never sends control activation to the terminal", async () => {
+      for (const selector of [".rr-seg-btn", "[data-rr-ctl=new-session]", "[data-rr-ctl=settings-btn]", ".rr-sess-row"]) {
+        await page.locator(".rr-pane-canvas").first().click();
+        if (selector === ".rr-sess-row") await page.getByRole("tab", { name: "By session" }).click();
+        await page.evaluate(() => {
+          const app = window.__rexRuneApp;
+          window.inputLog = [];
+          app.transport.sendInput = (id, text) => { window.inputLog.push(text); return true; };
+          const rpc = app._rpc.bind(app);
+          app._rpc = (req, ...args) => req.method === "session.zoom_block"
+            ? new Promise(resolve => { window.doneZoom = resolve; }) : rpc(req, ...args);
+          window.zoom = app._zoomBlock(app.focusedBlockId);
+        });
+        const button = page.locator(selector).first();
+        await button.focus();
+        await page.evaluate(async () => { window.doneZoom({}); await window.zoom; });
+        assert.equal(await button.evaluate(el => el === document.activeElement), true, selector);
+        await press("Enter");
+        assert.deepEqual(await page.evaluate(() => window.inputLog), []);
+        await page.reload();
+        await page.waitForSelector(".rr-pane-canvas");
+      }
+    });
+    await step("Dropping a pending paste on disconnect or navigation gives a warning and never forwards the suffix", async () => {
+      for (const disconnect of [true, false]) {
+        await page.locator(".rr-pane-canvas").first().click();
+        await page.evaluate(() => {
+          const app = window.__rexRuneApp;
+          window.inputLog = [];
+          app.transport.sendInput = (id, text) => { window.inputLog.push(text); return true; };
+          const rpc = app._rpc.bind(app);
+          app._rpc = (req, ...args) => req.method === "block.event" && req.payload.event?.type === "paste"
+            ? new Promise(resolve => { window.donePaste = resolve; }) : rpc(req, ...args);
+          Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "test" } });
+        });
+        await press("Control+Shift+v");
+        await page.waitForFunction(() => !!window.donePaste);
+        await page.keyboard.type("tail");
+        await press("Enter");
+        if (disconnect) await page.evaluate(() => window.__rexRuneApp.transport.handlers.onState("disconnected"));
+        else await page.locator(".rr-tab .rr-tab-main").nth(1).click();
+        await page.evaluate(() => window.donePaste({}));
+        await page.locator(".rr-toast", { hasText: "Input discarded" }).first().waitFor();
+        assert.deepEqual(await page.evaluate(() => window.inputLog), []);
+        await page.reload();
+        await page.waitForSelector(".rr-pane-canvas");
+      }
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");
