@@ -6,7 +6,7 @@ import { el, icon, setChildren } from "./dom.js";
 // Rebuilds replace controls. Match by stable identity, never by list
 // position or a label supplied by the server. A removed control must
 // not silently turn the next Enter into a command in the shell.
-function rememberControl(root, fallback) {
+export function rememberControl(root, fallback) {
   const active = document.activeElement;
   if (!root.contains(active)) return;
   const tab = active.closest("[data-window-id]");

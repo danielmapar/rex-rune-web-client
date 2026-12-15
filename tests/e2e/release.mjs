@@ -234,6 +234,40 @@ export async function releaseWorkflows(browser, port, step, axe) {
         await page.waitForSelector(".rr-pane-canvas");
       }
     });
+    await step("Reparenting panes preserves Find and header buttons and stream errors report interrupted input", async () => {
+      await page.locator(".rr-pane-canvas").first().click();
+      await page.evaluate(() => {
+        window.inputLog = [];
+        window.__rexRuneApp.transport.sendInput = (id, text) => { window.inputLog.push(text); return true; };
+      });
+      for (const find of [true, false]) {
+        if (find) await press("Control+Shift+f");
+        else await page.evaluate(() => window.__rexRuneApp._splitPane("right"));
+        const button = page.locator(find ? '[aria-label="Next match"]' : '.rr-pane-header [aria-label="Split right"]').first();
+        await button.focus();
+        assert.ok(await button.evaluate(el => document.activeElement === el));
+        await page.evaluate(() => {
+          const app = window.__rexRuneApp;
+          for (const pane of app.panes.values()) pane._headerSig = "";
+          app._renderAll();
+        });
+        assert.ok(await button.evaluate(el => document.activeElement === el));
+        await press("Enter");
+        assert.deepEqual(await page.evaluate(() => window.inputLog), []);
+        if (find) await press("Escape");
+      }
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        const id = app.focusedBlockId;
+        app.reauthBufferable.add(id);
+        app._bufferReauthInput(id, "example");
+        app.transport.handlers.onBlockLifecycle({ type: "block.stream_error", block_id: id, sub_gen: app.subGens.get(id) || 1 });
+      });
+      await page.locator(".rr-toast", { hasText: "Buffered keystrokes" }).first().waitFor();
+      assert.deepEqual(await page.evaluate(() => window.inputLog), []);
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");

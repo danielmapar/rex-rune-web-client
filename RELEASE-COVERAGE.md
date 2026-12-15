@@ -1,4 +1,4 @@
-# Browser coverage for web client 0.3.9
+# Browser coverage for web client 0.3.10
 
 The baseline was the web client at [5338d92](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92c3e60db43f3184c4567c8abbe318ce332). The comparison covers the changes from Rex Rune 0.19.0 through [0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0), [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1) and [0.21.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.21.0). This is a browser implementation, with an optional helper for Unix gateway operators.
 
@@ -27,6 +27,8 @@ The browser handles window activation, display refresh and native select popups.
 ## Input and rendering limits
 
 [Browser interaction tests](tests/e2e/release.mjs) cover the clipboard shortcut before permission resolves, rejected and manual pastes, switching panes while waiting for a reply, and keyboard navigation in Activity. The [desktop suite](tests/e2e/run-e2e.mjs) checks automatic software fallback and explicit WebGL2 selection separately.
+
+Programs should use Unicode borders. The terminal does not switch to the DEC line-drawing character set. It parses focus mode and OSC 10/11 without sending focus reports or applying remote foreground and background colors. Shift+Enter sends Return. Remote OSC 52 clipboard writes are disabled, even when focused.
 
 The grid stores a single code point per cell. Combining marks and emoji sequences may render or copy incompletely. The WebGL2 atlas uses a single color for each glyph. Cursor blinking uses a translucent block so the character beneath it stays visible.
 

@@ -747,15 +747,23 @@ export class RexRuneWorkspace {
     this.idleReauthCycles = 0;
   }
 
-  _clearReauthInputState({ warnIfDropped = false } = {}) {
-    if (warnIfDropped) {
-      const id = this.focusedBlockId;
-      if (this.reauthPoisoned.has(id) || this.reauthInputQueue.has(id)) this._interruptInput(id);
-      if (this.reauthInputQueue.size) this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
-    }
+  _clearReauthInputState() {
+    const id = this.focusedBlockId;
+    if (this.reauthPoisoned.has(id) || this.reauthInputQueue.has(id)) this._interruptInput(id);
+    if (this.reauthInputQueue.size) this.#warnReconnect();
     this.reauthBufferable.clear();
     this.reauthPoisoned.clear();
     this.reauthInputQueue.clear();
+  }
+
+  #warnReconnect() {
+    this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
+  }
+
+  #dropReconnect(id) {
+    this.reauthBufferable.delete(id);
+    this.reauthPoisoned.delete(id);
+    if (this.reauthInputQueue.delete(id)) this.#warnReconnect();
   }
 
   _poisonReauthBuffer(blockId) {
@@ -780,11 +788,11 @@ export class RexRuneWorkspace {
     const idleMs = Date.now() - this.lastOperatorActivityAt;
     this.idleReauthCycles += 1;
     if (idleMs >= this.maxIdleReconnectMs || this.idleReauthCycles >= this.maxIdleReauthCycles) {
-      this._clearReauthInputState({ warnIfDropped: true });
+      this._clearReauthInputState();
       return false;
     }
     // Preserve short bursts of operator keystrokes typed during the brief 4401 refresh window.
-    this._clearReauthInputState({ warnIfDropped: true });
+    this._clearReauthInputState();
     for (const [bid, pane] of this.panes.entries()) {
       if (pane.mounted && !pane.hydrating && (!this.gatewayManagedHydration || pane.hydrated) && !this.failedBlocks.has(bid)) {
         // A pending action or clipboard read can lose an input prefix.
@@ -873,12 +881,12 @@ export class RexRuneWorkspace {
               }
             }, 0);
           } else {
-            this._clearReauthInputState({ warnIfDropped: true });
+            this._clearReauthInputState();
             this._scheduleReconnect();
           }
         } else if (st === "auth_expired" || st === "idle_disconnected" || st === "disconnected" || st === "error") {
           clearTimeout(this.reconnectTimer);
-          this._clearReauthInputState({ warnIfDropped: true });
+          this._clearReauthInputState();
         }
       },
       onReady: async (info) => {
@@ -1292,9 +1300,7 @@ export class RexRuneWorkspace {
         pane.hydrating = false;
         pane.hydrated = false;
       }
-      this.reauthBufferable.delete(bid);
-      this.reauthPoisoned.delete(bid);
-      this.reauthInputQueue.delete(bid);
+      this.#dropReconnect(bid);
       this._expirePasteModal(bid);
       this.failedBlocks.set(
         bid,
@@ -2125,9 +2131,7 @@ export class RexRuneWorkspace {
           oldPane.hydrating = false;
         }
         this._expirePasteModal(oldId);
-        this.reauthBufferable.delete(oldId);
-        this.reauthPoisoned.delete(oldId);
-        this.reauthInputQueue.delete(oldId);
+        this.#dropReconnect(oldId);
       }
     }
     if (this.gatewayManagedHydration) {
@@ -2337,8 +2341,8 @@ export class RexRuneWorkspace {
   _renderSidebarBody(...args) { return chrome.renderSidebarBody(this, ...args); }
 
   _renderStage() {
-    // Reparenting a mounted pane detaches its active Find input temporarily.
-    const find = document.activeElement?.matches(".rr-find-input") ? document.activeElement : null;
+    // Reparenting detaches all pane controls, including the Find buttons.
+    const active = this.stageEl.contains(document.activeElement) && document.activeElement;
     const win = this._activeWindow();
     for (const pane of this.panes.values()) {
       if (pane.mounted && !pane._restorePan && (pane.panOverflowX || pane.panOverflowY) && pane.viewportEl) {
@@ -2419,7 +2423,7 @@ export class RexRuneWorkspace {
       : el("div", { class: "rr-stage-empty" }, el("p", { class: "rr-muted-sm", text: "All panes in this tab are floating." }));
 
     setChildren(this.stageEl, tiledEl, ...floatNodes);
-    if (find?.isConnected) find.focus({ preventScroll: true });
+    if (active && active.isConnected) active.focus({ preventScroll: true });
 
     // Reconcile focus against actually mounted panes so hidden/minimized panes NEVER receive keyboard input (P1-07)!
     const curFocusedPane = this.focusedBlockId ? this.panes.get(this.focusedBlockId) : null;
@@ -3570,6 +3574,7 @@ export class RexRuneWorkspace {
       const sig = `${hidden}|${title}|${failedMsg || ""}|${foreignOwner}|${actKey}|${zoomedId === bid}|${multi}|${pane.floating}|${this.slots.items.length}`;
       if (!hidden && pane._headerSig !== sig) {
         pane._headerSig = sig;
+        const restore = chrome.rememberControl(pane.headerEl, () => this.toolbarEl.querySelector("[data-rr-ctl=settings-btn]"));
         setChildren(
           pane.headerEl,
           el("span", {
@@ -3657,6 +3662,7 @@ export class RexRuneWorkspace {
             onClick: (ev) => { ev.stopPropagation(); this._requestCloseBlock(bid, title); },
           }, icon("close", 12)) : null,
         );
+        restore?.();
       }
       this._updateCopyChip(pane);
     }
@@ -4373,9 +4379,7 @@ export class RexRuneWorkspace {
   #reconnectBlock(blockId) {
     this._markOperatorActivity();
     this._expirePasteModal(blockId);
-    this.reauthBufferable.delete(blockId);
-    this.reauthPoisoned.delete(blockId);
-    this.reauthInputQueue.delete(blockId);
+    this.#dropReconnect(blockId);
     const pane = this.panes.get(blockId);
     if (pane) {
       pane.hydrating = true;
@@ -4888,9 +4892,7 @@ export class RexRuneWorkspace {
   }
 
   _disposePane(blockId) {
-    this.reauthBufferable.delete(blockId);
-    this.reauthPoisoned.delete(blockId);
-    this.reauthInputQueue.delete(blockId);
+    this.#dropReconnect(blockId);
     const pane = this.panes.get(blockId);
     if (!pane) return;
     clearTimeout(pane.syncTimer);
