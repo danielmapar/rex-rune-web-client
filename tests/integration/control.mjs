@@ -94,6 +94,13 @@ async function exercise(max) {
       await local.config.run(local.config, "client.key.forward", {}, { key, code, ctrlKey: true });
       assert.equal(handled, true, code);
     }
+    await local.config.run(local.config, "client.key.forward", {}, { key: "y", code: "KeyY", ctrlKey: true });
+    assert.equal(handled, false);
+    const multi = config.bindings.find(b => b.keys === "ctrl+b x");
+    assert.deepEqual(multi.prefix, ["ctrl+b"]);
+    await local.config.run(local.config, "client.key.forward", {}, { key: "x", code: "KeyX" }, multi.prefix);
+    assert.equal(handled, true);
+    console.log("PASS real Lua keys, declined key and multi-key prefix", revision);
     await remote.config.run(local.config, "list_probe");
     assert.deepEqual(methods.slice(-3), ["client.action", "session.list", "client.reply"]);
     console.log("PASS WELCOME", revision, "default shortcuts, keymap_changed, Undo Close restoration, Lua key, named action and relay reply");

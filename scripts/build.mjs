@@ -46,12 +46,21 @@ try {
   fs.rmSync(BACKUP, { recursive: true, force: true });
   fs.mkdirSync(path.join(STAGING, "ui"), { recursive: true });
 
+  function moduleSource(src, rel) {
+    const text = fs.readFileSync(src, "utf8");
+    if (rel !== "renderer-webgl2.js") return text;
+    // esbuild treats the two embedded GLSL shaders as opaque strings.
+    // Strip shader comments and indentation while preserving line numbers.
+    return text.replace(/`#version 300 es[^`]*`/g, shader =>
+      shader.split("\n").map(line => line.split("//", 1)[0].trim()).join("\n"));
+  }
+
   for (const [src, rel] of filesToCopy) {
     const dst = path.join(STAGING, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     // Parse each module independently to preserve the public ESM entry points.
     const buf = rel.endsWith(".wasm") ? fs.readFileSync(src) : Buffer.from(
-      transformSync(fs.readFileSync(src, "utf8"), {
+      transformSync(moduleSource(src, rel), {
         loader: rel.endsWith(".css") ? "css" : "js",
         minify: true,
         target: ["safari16", "es2022"],

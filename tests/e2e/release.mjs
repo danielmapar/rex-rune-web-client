@@ -104,7 +104,7 @@ export async function releaseWorkflows(browser, port, step, axe) {
       assert.equal(blink.flips, 100);
       assert.equal(blink.repaints, 0);
       // Even a no-echo input must wake the cursor before the next blink.
-      const visible = await page.evaluate(async () => {
+      const visible = await page.evaluate(() => {
         const app = window.__rexRuneApp;
         const pane = app.panes.get(app.focusedBlockId);
         const send = app.transport.sendInput;
@@ -112,9 +112,12 @@ export async function releaseWorkflows(browser, port, step, axe) {
           app.transport.sendInput = () => true;
           app.renderFrame(app.cursorClock.start + 300);
           if (!pane.cursorEl.hidden) return false;
+          const before = performance.now();
           app._sendPtyInput(pane.blockId, "x");
-          await new Promise(resolve => requestAnimationFrame(resolve));
-          return !pane.cursorEl.hidden;
+          // Check the frame immediately following the reset without letting
+          // a busy runner jump over the entire 200 ms visible half-cycle.
+          app.renderFrame(app.cursorClock.start + 1);
+          return app.cursorClock.start >= before && !pane.cursorEl.hidden;
         } finally { app.transport.sendInput = send; }
       });
       assert.equal(visible, true);

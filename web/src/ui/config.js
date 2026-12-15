@@ -23,15 +23,21 @@ function canonical(chord) {
 // also use the physical position (e.g. Shift+Digit7 types / in German).
 function chords(ev) {
   const key = ev.key === " " ? "space" : ev.key?.toLowerCase();
-  if (!key || ["control", "shift", "alt", "meta", "dead"].includes(key) || ev.getModifierState?.("AltGraph")) return [];
+  if (!key || ["control", "shift", "alt", "meta", "dead", "capslock", "numlock"].includes(key) || ev.getModifierState?.("AltGraph")) return [];
   const encode = (k, shift) => [ev.ctrlKey && "ctrl", ev.altKey && "alt", shift && "shift", ev.metaKey && "super", k].filter(Boolean).join("+");
-  if (!ev.shiftKey || key.length !== 1 || /\p{L}/u.test(key)) return [encode(key, ev.shiftKey)];
+  const physicalKey = ev.code ? [encode("[" + ev.code.toLowerCase() + "]", ev.shiftKey)] : [];
+  // Keep text entry logical, with a physical shortcut fallback for
+  // modified non-Latin letters when the keyboard reports a Key position.
+  if ((ev.ctrlKey || ev.metaKey || ev.altKey) && /^Key[A-Z]$/.test(ev.code) && /^\p{L}$/u.test(key) && !/[a-z]/.test(key)) {
+    return [encode(key, ev.shiftKey), encode(ev.code[3].toLowerCase(), ev.shiftKey), ...physicalKey];
+  }
+  if (!ev.shiftKey || key.length !== 1 || /\p{L}/u.test(key)) return [encode(key, ev.shiftKey), ...physicalKey];
   const code = ev.code || "";
   const physical = /^Digit\d$/.test(code) ? code.at(-1) : {
     Slash: "/", Equal: "=", Minus: "-", Backslash: "\\", BracketLeft: "[", BracketRight: "]",
     Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Backquote: "`",
   }[code];
-  return [encode(key, false), encode(physical || key, true)];
+  return [encode(key, false), encode(physical || key, true), ...physicalKey];
 }
 const sequence = keys => list(keys).slice(0, 8).map(canonical).join(" ");
 
@@ -44,7 +50,7 @@ export function parseConfig(reply) {
     const keys = sequence(row.keys);
     if (!keys || keys.length > 256 || containsControlChars(keys)) continue;
     if (!row.mode) present.add(keys);
-    if (row.source !== source) bindings.push({ ...row, keys });
+    if (row.source !== source) bindings.push({ ...row, keys, prefix: row.keys.slice(0, -1) });
   }
   // Rex removes an unbound default from its reply. Preserve that removal
   // when layering this machine above the other server.
@@ -202,8 +208,8 @@ export class ConfigController {
     if (!sources.length || ev.isComposing || !this.slot.windowFocused) return;
     const mode = this.stack.at(-1);
     if (mode && !sources.includes(mode.owner)) { this.clearMode(); return; }
-    if (mode && keys[0] === "escape") {
-      this.stack.pop();
+    if ((mode || this.prefix) && keys[0] === "escape") {
+      if (!this.prefix) this.stack.pop();
       this.prefix = "";
       return true;
     }
@@ -239,7 +245,7 @@ export class ConfigController {
         else if (clientActions.has(b.action)) this.slot._dispatchAction(b.action);
         else if (b.action === "pane.split" && ["up", "down", "left", "right"].includes(b.args?.direction)) this.slot._splitPane(b.args.direction);
         else if (c.value.actions.some(a => a.name === b.action)) this.run(c, b.action, b.args);
-        else if (b.action === "client.key.forward" && c === this) this.run(c, b.action, b.args, ev);
+        else if (b.action === "client.key.forward" && c === this) this.run(c, b.action, b.args, ev, b.prefix);
         else return false;
         return true;
       }
@@ -247,7 +253,7 @@ export class ConfigController {
     }
   }
 
-  async run(c, action, args, key) {
+  async run(c, action, args, key, prefix) {
     const host = this.slot;
     const ctx = host._inputContext();
     if (!ctx || ctx.copy || !host.windowFocused || !this.sources().includes(c) || this.pending || c.relay) return;
@@ -259,8 +265,10 @@ export class ConfigController {
     let relay;
     try {
       if (key) {
-        const code = (key.code || "Unidentified").replace(/([a-z])([A-Z0-9])/g, "$1_$2").toLowerCase();
+        const physical = key.code || (/^[a-z]$/i.test(key.key) ? "Key" + key.key.toUpperCase() : /^[0-9]$/.test(key.key) ? "Digit" + key.key : key.key);
+        const code = (physical || "Unidentified").replace(/([a-z])([A-Z0-9])/g, "$1_$2").toLowerCase();
         const mods = [key.shiftKey && "shift", key.ctrlKey && "ctrl", key.altKey && "alt", key.metaKey && "super"];
+        if (prefix?.length) payload.prefix = prefix;
         payload.key = { key: code, mods: mods.filter(Boolean).join("+"), text: "", action: "press" };
       } else {
         Object.assign(payload, { action, args, origin: "key" });
@@ -272,6 +280,8 @@ export class ConfigController {
           c.relay = relay;
         }
       }
+      // Rex owns client.key dispatch, including unhandled keys. Like the
+      // native input queue, never send a second copy to the PTY.
       await c.slot._rpc({ method: key ? "client.key" : "client.action", payload }, 60000);
       if (this.pending !== pending || pending.failed || !current()) return;
       this.pending = null;

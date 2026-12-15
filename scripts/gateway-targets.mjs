@@ -51,6 +51,7 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
       const [job] = queue;
       queue.delete(job);
       if (performance.now() >= job.deadline) {
+        job.controller.abort();
         finish(job, false);
         continue;
       }

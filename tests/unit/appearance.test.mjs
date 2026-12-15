@@ -208,12 +208,18 @@ test("Rex Super leaves Ctrl+C alone and logical punctuation respects the active 
     windowFocused: true, _dispatchAction: name => actions.push(name),
   });
   config.value = parseConfig({ bindings: [
+    { keys: ["ctrl+[KeyV]"], action: "client.settings" },
     { keys: ["super+c"], action: "client.settings" },
+    { keys: ["ctrl+g"], action: "client.zoom.out" },
     { keys: ["ctrl+b", "?"], action: "client.search" },
     { keys: ["ctrl+b", "/"], action: "client.tab.new" },
     { keys: ["ctrl+shift+7"], action: "client.zoom.in" },
   ] });
+  assert.ok(config.key({ key: "z", code: "KeyV", ctrlKey: true }));
+  assert.equal(actions.pop(), "client.settings");
   assert.equal(config.key({ key: "c", ctrlKey: true }), undefined);
+  assert.ok(config.key({ key: "п", code: "KeyG", ctrlKey: true }));
+  assert.equal(actions.pop(), "client.zoom.out");
   assert.ok(config.key({ key: "c", metaKey: true }));
   for (const [key, code] of [["/", "Digit7"], ["?", "Minus"]]) {
     assert.ok(config.key({ key: "b", ctrlKey: true }));

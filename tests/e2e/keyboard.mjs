@@ -33,6 +33,25 @@ export async function exerciseKeyboard(page, kb, focused) {
     await cdp.detach();
     assert.deepEqual(await drain(), ["\x1b", "\t"], "Overlapping touches each commit on release");
   }
+  // Exercise the same server binding through the touch key bar and IME.
+  await page.evaluate(async () => {
+    const s = window.__rexRuneApp;
+    const { parseConfig } = await import("/web/src/ui/config.js");
+    s.options.configTargets = [s.selectedTargetId];
+    s.config.value = parseConfig({ bindings: [{ keys: ["ctrl+g"], action: "client.settings" }] });
+  });
+  await kb("ctrl").tap();
+  await page.keyboard.insertText("g");
+  await page.getByRole("tab", { name: "Terminal", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await drain(), []);
+  await page.evaluate(() => {
+    const s = window.__rexRuneApp;
+    s.config.reset();
+    delete s.options.configTargets;
+    s.imeEl.focus();
+  });
+
   await kb("ctrl").tap();
   await page.evaluate(() => window.__rexRuneApp.imeEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", bubbles: true })));
   await page.keyboard.insertText("l");

@@ -120,14 +120,42 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       assert.ok(c.messages.some(m => m.method === "server.version"));
       assert.deepEqual(c.messages.filter(m => /close|destroy|kill/.test(m.method || "")), []);
     }
+    // Losing a prefix while a Rex action holds input must also discard
+    // the rest of that command during an authenticated 4401 reconnect.
+    await page.locator(".rr-pane-canvas").first().click();
+    await page.evaluate(() => {
+      const t = window.__rexRuneApp.transport;
+      window.afterReconnect = [];
+      t.sendInput = (_, text) => { window.afterReconnect.push(text); return true; };
+      t.probeAuth = () => new Promise(resolve => { window.resumeProbe = () => resolve("ok"); });
+    });
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("r");
+    await page.keyboard.type("prefix");
+    await page.waitForFunction(() => window.__rexRuneApp.config.pending?.queue.length === 6);
+    driver.socket.end(Buffer.from([0x88, 0x02, 0x11, 0x31])); // 4401
+    await page.waitForFunction(() => window.resumeProbe && window.__rexRuneApp.connState === "reconnecting");
+    await page.keyboard.type("suffix");
+    await page.keyboard.press("Enter");
+    assert.ok(await page.evaluate(() => window.__rexRuneApp.reauthPoisoned.has("block:gw-1")));
+    await page.evaluate(() => window.resumeProbe());
+    await page.waitForFunction(() => {
+      const s = window.__rexRuneApp;
+      return s.connState === "connected" && s.panes.get("block:gw-1")?.hydrated && !s.reauthPoisoned.size;
+    });
+    await page.keyboard.type("ok");
+    assert.equal(await page.evaluate(() => window.afterReconnect.join("")), "ok");
+    const current = connections.at(-1);
+    assert.notEqual(current, driver);
     // A server disconnect must withdraw its prompt without answering it on
     // a replacement connection. Close code 1000 suppresses reconnect.
-    send(driver.socket, { ...prompt, id: "interrupted" });
+    send(current.socket, { ...prompt, id: "interrupted" });
     const option = page.getByText("First project", { exact: true });
     await option.waitFor();
-    driver.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+    current.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
     await option.waitFor({ state: "hidden" });
     assert.equal(replies(driver).length, 1);
+    assert.equal(replies(current).length, 0);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

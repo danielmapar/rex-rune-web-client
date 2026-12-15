@@ -365,3 +365,23 @@ test("an early joined timer does not release the worker to start another probe",
   assert.ok(!started.includes("extra"));
   discover.reset();
 });
+
+test("a queued probe that expires before its timer fires lets a later caller retry", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const busy = Promise.withResolvers();
+  const discover = createTargetDiscovery(({ id }) => id === "shared" || busy.promise, 500, 100);
+  const slots = discover([1,2,3,4].map(id => ({ id: String(id) })));
+  const inventory = [{ id: "shared" }];
+  const earlier = discover(inventory);
+  await Promise.resolve();
+  now = 30;
+  const later = discover(inventory);
+  now = 100;
+  busy.resolve(true);
+  await slots;
+  assert.equal((await earlier)[0].available, false);
+  assert.equal((await later)[0].available, true);
+});

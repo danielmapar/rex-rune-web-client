@@ -567,12 +567,19 @@ export class RexRuneWorkspace {
       }
       return true;
     }
-    const cm = this.wasm.cursorAndModes(pane.handle);
-    const seq = encodeKeyEvent({
+    const event = {
       key, ctrlKey, altKey: Boolean(ev.altKey || mods.alt), shiftKey: Boolean(ev.shiftKey || mods.shift),
-      metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
+      code: ev.code, metaKey: ev.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode,
       getModifierState: name => ev.getModifierState?.(name),
-    }, { appCursor: (cm.modes & MODE_APP_CURSOR) !== 0 });
+    };
+    if (this.options.configTargets && this.config.key(event) === true) {
+      this.input.clearWord();
+      this.keyBar.resetModifiers(true);
+      this._scheduleChromeRender();
+      return true;
+    }
+    const cm = this.wasm.cursorAndModes(pane.handle);
+    const seq = encodeKeyEvent(event, { appCursor: (cm.modes & MODE_APP_CURSOR) !== 0 });
     if (seq === null) return false;
     this.input.clearWord();
     if (this._sendPtyInput(pane.blockId, seq)) this.keyBar.resetModifiers(true);
@@ -780,9 +787,9 @@ export class RexRuneWorkspace {
     this.reauthInputQueue.clear();
     for (const [bid, pane] of this.panes.entries()) {
       if (pane.mounted && !pane.hydrating && (!this.gatewayManagedHydration || pane.hydrated) && !this.failedBlocks.has(bid)) {
-        // If an async clipboard read was already in-flight when 4401 arrived, poison this pane
-        // immediately so neither a rejected read nor a post-hydration read can let Enter replay!
-        if ((this.pendingClipboardReads.get(bid) || 0) > 0) {
+        // A pending action or clipboard read can lose an input prefix.
+        // Reject the whole reconnect burst before onState resets the action.
+        if (this.pendingClipboardReads.has(bid) || this.config.pending?.ctx.pane.blockId === bid) {
           this._poisonReauthBuffer(bid);
         } else {
           this.reauthBufferable.add(bid);
@@ -4281,20 +4288,25 @@ export class RexRuneWorkspace {
   }
 
   _requestCloseBlock(blockId, label) {
+    const session = this.activeSessionId, gen = this.connGen;
+    const current = () => !this.slotClosed && gen === this.connGen;
     const doClose = async (skipped = false) => {
+      if (!current()) return;
       try {
-        await this.history.close(rexRpc.closeBlock(this.activeSessionId, blockId, {}), skipped);
+        await this.history.close(rexRpc.closeBlock(session, blockId, {}), skipped);
+        if (!current()) return;
         this.localFloating.delete(blockId);
         this._disposePane(blockId);
-        await this._refreshSessionView(this.activeSessionId);
+        await refreshSource(this, session, gen);
+        if (!current()) return;
         this._pruneOrphanPanes();
         this._renderAll();
         this._syncSubscriptions();
       } catch (err) {
-        this._toast(`Close pane failed: ${err.message}`, "crit");
+        if (current()) this._toast(`Close pane failed: ${err.message}`, "crit");
       }
     };
-    this.history.request(this.activeSessionId, [blockId], {
+    this.history.request(session, [blockId], {
       title: `Close pane "${label}"?`,
       message: "Closing this pane terminates the process running inside it.",
       cancelLabel: "Keep running",
