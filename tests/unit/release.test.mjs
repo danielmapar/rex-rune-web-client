@@ -220,3 +220,38 @@ test("saturated discovery waits fairly and a supervisor can replace stopped work
   hangs = false;
   assert.ok((await discover(inventory)).every(row => row.available));
 });
+
+test("an early timer cannot abort a probe or start a replacement before the common deadline", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0, started = 0, aborted = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const discover = createTargetDiscovery((_, signal) => new Promise(resolve => {
+    started++;
+    signal.addEventListener("abort", () => { aborted++; resolve(false); });
+  }), 0, 20);
+  const result = discover(Array.from({ length: 8 }, (_, i) => ({ id: String(i) })));
+  await Promise.resolve();
+  now = 19.9;
+  t.mock.timers.tick(20);
+  assert.equal(aborted, 0);
+  now = 20;
+  t.mock.timers.tick(1);
+  assert.ok((await result).every(item => !item.available));
+  assert.equal(aborted, 4);
+  assert.equal(started, 4);
+});
+
+test("reset stops workers from probing the remainder of the old inventory", async () => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let calls = 0;
+  const discover = createTargetDiscovery(() => {
+    calls++;
+    return new Promise(() => {});
+  }, 0, 50);
+  const result = discover(Array.from({ length: 12 }, (_, i) => ({ id: String(i) })));
+  await Promise.resolve();
+  discover.reset();
+  assert.ok((await result).every(item => !item.available));
+  assert.equal(calls, 4);
+});

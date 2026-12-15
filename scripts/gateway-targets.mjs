@@ -19,9 +19,11 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
   const pending = new Map();
   const queue = new Set();
   const running = new Set();
+  let generation = 0;
 
   function finish(job, available) {
-    if (!pending.delete(job.key)) return;
+    if (pending.get(job.key) !== job) return;
+    pending.delete(job.key);
     queue.delete(job);
     clearTimeout(job.timer);
     if (ttlMs && running.has(job) && !job.signal.aborted) {
@@ -62,24 +64,34 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     const controller = new AbortController();
     const { promise: result, resolve } = Promise.withResolvers();
     const job = { target, key, deadline, result, resolve, controller, signal: controller.signal };
-    job.timer = setTimeout(() => {
+    // A Node timer may wake just before the high-resolution deadline.
+    // Early abort would let the worker start another probe in that gap.
+    function expire() {
+      if (pending.get(key) !== job) return;
+      const remaining = deadline - performance.now();
+      if (remaining > 0) {
+        job.timer = setTimeout(expire, Math.ceil(remaining));
+        return;
+      }
       // Retain the slot until a non-cooperative probe has actually stopped.
       controller.abort();
       finish(job, false);
-    }, Math.ceil(deadline - performance.now()));
+    }
     pending.set(key, job);
     queue.add(job);
+    expire();
     pump();
     return result;
   }
 
   async function discover(authorized) {
+    const epoch = generation;
     const deadline = performance.now() + timeoutMs;
     const targets = filterTargets(authorized).filter(target => typeof target.id === "string" && target.id);
     const output = targets.map(({ id, label }) => ({ id, label: typeof label === "string" ? label : id, available: false }));
     let next = 0;
     async function worker() {
-      while (next < targets.length && performance.now() < deadline) {
+      while (epoch === generation && next < targets.length && performance.now() < deadline) {
         const index = next++;
         output[index].available = await lookup(targets[index], deadline);
       }
@@ -91,6 +103,7 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
   // For the gateway supervisor after it terminates unresponsive probe workers.
   // Old callbacks must never resolve or populate an entry in a new generation.
   discover.reset = () => {
+    generation++;
     for (const job of pending.values()) {
       job.controller.abort();
       finish(job, false);
