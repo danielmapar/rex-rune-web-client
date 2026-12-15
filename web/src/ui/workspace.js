@@ -753,6 +753,10 @@ export class RexRuneWorkspace {
   }
 
   _clearReauthInputState({ warnIfDropped = false } = {}) {
+    if (warnIfDropped && this._isReauthBuffering(this.focusedBlockId) &&
+        (this.reauthPoisoned.has(this.focusedBlockId) || this.reauthInputQueue.has(this.focusedBlockId))) {
+      this._interruptInput(this.focusedBlockId);
+    }
     if (warnIfDropped && this.reauthInputQueue.size > 0) {
       let hadQueued = false;
       for (const entry of this.reauthInputQueue.values()) {
@@ -796,10 +800,7 @@ export class RexRuneWorkspace {
       return false;
     }
     // Preserve short bursts of operator keystrokes typed during the brief 4401 refresh window.
-    this.reauthBufferable.clear();
-    this.reauthPoisoned.clear();
-    this.reauthWarnedBlocks.clear();
-    this.reauthInputQueue.clear();
+    this._clearReauthInputState({ warnIfDropped: true });
     for (const [bid, pane] of this.panes.entries()) {
       if (pane.mounted && !pane.hydrating && (!this.gatewayManagedHydration || pane.hydrated) && !this.failedBlocks.has(bid)) {
         // A pending action or clipboard read can lose an input prefix.
@@ -834,23 +835,19 @@ export class RexRuneWorkspace {
 
   _flushReauthInput(blockId) {
     this.reauthBufferable.delete(blockId);
-    const wasPoisoned = this.reauthPoisoned.delete(blockId);
-    const alreadyWarned = this.reauthWarnedBlocks.has(blockId);
+    const discarded = this.reauthPoisoned.delete(blockId);
     this.reauthWarnedBlocks.delete(blockId);
     const entry = this.reauthInputQueue.get(blockId);
     this.reauthInputQueue.delete(blockId);
-    if (wasPoisoned || !entry) return;
+    if (discarded) return this._interruptInput(blockId);
+    if (!entry) return;
+    // Resume only a complete, fresh burst on its original focused pane.
     const pane = this.panes.get(blockId);
-    const expired = Date.now() - entry.createdAt > 5000;
-    // Revalidate live pane readiness (including Copy Mode!) immediately before buffered dispatch.
-    if (expired || this.connState !== "connected" || !this.transport || !this._isPaneReadyForInput(pane)) {
-      if (!alreadyWarned && entry.chunks.length > 0) {
-        this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
-      }
-      return;
-    }
-    if (entry.chunks.length > 0) {
-      this.transport.sendInput(blockId, entry.chunks.join(""));
+    if (Date.now() - entry.createdAt > 5000 || this.connState !== "connected" ||
+        !this._isPaneReadyForInput(pane) || this._inputContext()?.pane !== pane ||
+        !this.transport?.sendInput(blockId, entry.chunks.join(""))) {
+      this._interruptInput(blockId);
+      this._toast("Buffered keystrokes during reconnect were discarded — check prompt before continuing", "warn");
     }
   }
 
@@ -2268,7 +2265,7 @@ export class RexRuneWorkspace {
     this._updateDocumentTitle();
     this._emitAttentionSummary();
     if (
-      focusTerminal &&
+      focusTerminal && !document.activeElement?.matches(".rr-find-input") &&
       this.focusedBlockId &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
     ) {
@@ -2355,6 +2352,8 @@ export class RexRuneWorkspace {
   _renderSidebarBody(...args) { return chrome.renderSidebarBody(this, ...args); }
 
   _renderStage() {
+    // Reparenting a mounted pane detaches its active Find input temporarily.
+    const find = document.activeElement?.matches(".rr-find-input") ? document.activeElement : null;
     const win = this._activeWindow();
     for (const pane of this.panes.values()) {
       if (pane.mounted && !pane._restorePan && (pane.panOverflowX || pane.panOverflowY) && pane.viewportEl) {
@@ -2435,6 +2434,7 @@ export class RexRuneWorkspace {
       : el("div", { class: "rr-stage-empty" }, el("p", { class: "rr-muted-sm", text: "All panes in this tab are floating." }));
 
     setChildren(this.stageEl, tiledEl, ...floatNodes);
+    if (find?.isConnected) find.focus({ preventScroll: true });
 
     // Reconcile focus against actually mounted panes so hidden/minimized panes NEVER receive keyboard input (P1-07)!
     const curFocusedPane = this.focusedBlockId ? this.panes.get(this.focusedBlockId) : null;
@@ -4688,16 +4688,14 @@ export class RexRuneWorkspace {
       }
       return true;
     }
-    if (this.reauthPoisoned.has(blockId)) {
-      return false;
-    }
+    // Never queue mouse reports alongside command bytes.
+    if (!follow || this.reauthPoisoned.has(blockId)) return false;
     if (
       this.reauthBufferable.has(blockId) &&
       (this.connState === "reconnecting" || this.connState === "connecting" || this.connState === "connected")
     ) {
       return this._bufferReauthInput(blockId, data);
     }
-    if (!follow) return false;
     this._interruptInput(blockId);
     if (!pane._warnedNotReady) {
       pane._warnedNotReady = true;

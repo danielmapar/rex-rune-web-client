@@ -73,6 +73,15 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     assert.deepEqual(await page.evaluate(() => window.typed), []);
     await page.getByRole("button", { name: "Review terminal" }).click();
     await page.locator(".rr-root").last().locator(".rr-pane-canvas").first().click();
+    // A session redraw must not reroute a search to the shell.
+    await page.evaluate(() => window.__rexRuneApp.slots.selected._openFindBar());
+    await page.keyboard.type("find");
+    await page.evaluate(() => window.__rexRuneApp.slots.selected._renderAll({ focusTerminal: true }));
+    await page.keyboard.type(" after redraw");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator(".rr-find-input:visible").inputValue(), "find after redraw");
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await page.evaluate(() => window.typed), []);
     // A failed sequence must forward the tail without looking it up
     // again as a standalone shortcut or starting a second sequence.
     for (const key of ["b", "g", "b", "b"]) await page.keyboard.press("Control+" + key);
@@ -239,6 +248,11 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       const s = window.__rexRuneApp;
       return s.connState === "connected" && s.panes.get("block:gw-1")?.hydrated && !s.reauthPoisoned.size;
     });
+    await page.getByText("Input interrupted", { exact: true }).waitFor();
+    await page.keyboard.type(" rest of command");
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await page.evaluate(() => window.afterReconnect), []);
+    await page.getByRole("button", { name: "Review terminal" }).click();
     await page.keyboard.type("ok");
     assert.equal(await page.evaluate(() => window.afterReconnect.join("")), "ok");
     // An ordinary dropped connection must also stop typing. Space,

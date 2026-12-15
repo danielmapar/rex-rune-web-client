@@ -375,6 +375,7 @@ test("destination refresh failure does not misreport a successful transfer", asy
   const slot = {
     serverInfo: { apiRevision: 41 }, connGen: 1, destroyedSessions: new Set(), pinned: new Map([["w", "from"]]),
     views: new Map([["from", { windows: [{ window_id: "w" }] }]]), _rpc: async () => {},
+    _navigationGuard: () => () => true,
     _refreshSessionView: async sid => { if (sid === "to") throw Error("offline"); },
     _ensureActiveSelection() {}, _renderAll() {}, _syncSubscriptions() {}, _toast: msg => warnings.push(msg),
   };
@@ -507,4 +508,43 @@ test("a later tab choice wins over delayed split, float and undo replies", async
     await pending;
     assert.deepEqual([slot.activeWindowId, slot.focusedBlockId], ["other", "b"]);
   }
+});
+
+test("a delayed transfer updates the pin without undoing a later selection", async () => {
+  const rpc = Promise.withResolvers();
+  const slot = {
+    serverInfo: { apiRevision: 41 }, connGen: 1, destroyedSessions: new Set(), pinned: new Map([["w", "from"]]),
+    views: new Map([["from", { windows: [{ window_id: "w" }] }]]), _rpc: () => rpc.promise,
+    _navigationGuard: () => () => slot.activeWindowId === "w", activeWindowId: "w", activeSessionId: "from",
+    _refreshSessionView: async () => {}, _ensureActiveSelection() {}, _renderAll() {}, _syncSubscriptions() {},
+  };
+  const moving = transferTab(slot, "from", "w", "to");
+  slot.activeWindowId = "later";
+  rpc.resolve({});
+  await moving;
+  assert.deepEqual([slot.pinned.get("w"), slot.activeSessionId, slot.activeWindowId], ["to", "from", "later"]);
+});
+
+test("mouse motion cannot overflow an authentication refresh or release a stale command", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  const s = Object.create(RexRuneWorkspace.prototype);
+  const pane = { blockId: "p", mounted: true };
+  let warnings = 0;
+  Object.assign(s, {
+    config: { buffer: () => false }, cursorClock: { reset() {} }, _isCopyMode: () => false,
+    panes: new Map([["p", pane]]), connState: "reconnecting", _utf8Enc: new TextEncoder(),
+    reauthBufferable: new Set(["p"]), reauthPoisoned: new Set(), reauthWarnedBlocks: new Set(),
+    reauthInputQueue: new Map(), _markOperatorActivity() {}, _inputContext: () => ({ pane }),
+    _toast() {}, _interruptInput: () => { warnings++; },
+    transport: { sendInput: () => assert.fail("expired text must be discarded") },
+  });
+  s._sendPtyInput("p", "text");
+  for (let i = 0; i < 500; i++) s._sendPtyInput("p", "\x1b[<35;1;2M", { follow: false });
+  const entry = s.reauthInputQueue.get("p");
+  assert.deepEqual(entry.chunks, ["text"]);
+  entry.createdAt -= 6000;
+  s.connState = "connected";
+  s._flushReauthInput("p");
+  assert.equal(warnings, 1);
+  assert.equal(s.reauthInputQueue.size, 0);
 });

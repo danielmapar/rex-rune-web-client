@@ -1,6 +1,6 @@
 // The build checks this value against package.json. Compare the running code
 // with the host's deployment, never with the desktop project's releases.
-export const CLIENT_VERSION = "0.3.5";
+export const CLIENT_VERSION = "0.3.6";
 
 // Single source for the build inputs and the runtime integrity check.
 export const DEPLOYMENT_FILES = Object.freeze([
