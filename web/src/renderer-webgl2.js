@@ -250,6 +250,7 @@ export class WebGL2TerminalRenderer extends TerminalViewport {
     super(canvas, opts);
     this.gl = canvas.getContext("webgl2", {
       alpha: false,
+      failIfMajorPerformanceCaveat: !!opts.auto,
       antialias: false,
       depth: false,
       stencil: false,
@@ -259,6 +260,14 @@ export class WebGL2TerminalRenderer extends TerminalViewport {
     });
     if (!this.gl) {
       throw new Error("WebGL2 unavailable");
+    }
+
+    // Some browsers accept a caveat-free context even with a software GPU.
+    // Only use the renderer name locally, and respect an explicit GL choice.
+    const gpu = opts.auto && this.gl.getExtension("WEBGL_debug_renderer_info");
+    if (gpu && /swiftshader|llvmpipe|softpipe/i.test(this.gl.getParameter(gpu.UNMASKED_RENDERER_WEBGL))) {
+      this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      throw new Error("Software WebGL");
     }
 
     this.vboCapacityBytes = 0;

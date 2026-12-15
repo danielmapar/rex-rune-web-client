@@ -126,7 +126,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   lineHeight: 1.25,
   padding: 8,
   scrollback: 20_000,
-  renderer: "webgl2",         // webgl2 | canvas2d
+  renderer: "auto",           // auto | webgl2 | canvas2d
   sidebarOpen: true,
   sidebarTab: "sessions",     // sessions | state
   showWorkingWord: false,
@@ -208,7 +208,6 @@ export class RexRuneWorkspace {
     this.reauthBufferable = new Set();
     this.reauthPoisoned = new Set();
     this.reauthInputQueue = new Map();
-    this.pendingClipboardReads = new Map();
     this._lastSubSig = "";
     this._lastSubSessionId = null;
     this.subscribedBlockIds = new Set();
@@ -793,7 +792,7 @@ export class RexRuneWorkspace {
       if (pane.mounted && !pane.hydrating && (!this.gatewayManagedHydration || pane.hydrated) && !this.failedBlocks.has(bid)) {
         // A pending action or clipboard read can lose an input prefix.
         // Reject the whole reconnect burst before onState resets the action.
-        if (this.pendingClipboardReads.has(bid) || this.config.pending?.ctx.pane.blockId === bid) {
+        if (this.config.pending?.ctx.pane.blockId === bid) {
           this._poisonReauthBuffer(bid);
         } else {
           this.reauthBufferable.add(bid);
@@ -2247,13 +2246,14 @@ export class RexRuneWorkspace {
     });
   }
 
-  _renderAll({ focusTerminal = false } = {}) {
+  _renderAll({ focusTerminal = false, fromSidebar = false } = {}) {
     this._renderChrome({ preserveToolbarFocus: false });
     this._renderStage();
     this._updateDocumentTitle();
     this._emitAttentionSummary();
     if (
-      focusTerminal && !document.activeElement?.matches("input,textarea,select,[contenteditable],[role=textbox]") &&
+      focusTerminal && (fromSidebar || !this.sidebarEl.contains(document.activeElement)) &&
+      !document.activeElement?.matches("input,textarea,select,[contenteditable],[role=textbox]") &&
       this.focusedBlockId &&
       !this.modals.isOpen() && !this.palette.isOpen() && !this.ctxMenu.isOpen() && !this.inlineRenameWindowId
     ) {
@@ -2965,7 +2965,7 @@ export class RexRuneWorkspace {
       try {
         const activeCanvas = pane.canvas;
         pane.canvasUsed = true;
-        pane.renderer = new WebGL2TerminalRenderer(activeCanvas, opts);
+        pane.renderer = new WebGL2TerminalRenderer(activeCanvas, { ...opts, auto: this.settings.renderer === "auto" });
         activeCanvas.addEventListener("webglcontextlost", (ev) => {
           ev.preventDefault();
           if (pane.canvas === activeCanvas && !this.slotClosed) {
@@ -3843,7 +3843,7 @@ export class RexRuneWorkspace {
     void this._rpc(rexRpc.focusWindow(sessionId, windowId)).catch(() => {});
     const view = this.views.get(sessionId);
     if (view) view.active_window_id = windowId;
-    this._renderAll({ focusTerminal: true });
+    this._renderAll({ focusTerminal: true, fromSidebar: true });
     this._syncSubscriptions();
   }
 
@@ -4502,27 +4502,6 @@ export class RexRuneWorkspace {
     return true;
   }
 
-  _canDispatchPaste({ blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch }) {
-    if (
-      this.slotClosed ||
-      !this.active ||
-      this.slots.selected !== this ||
-      this.slots.selectionEpoch !== selectionEpoch ||
-      this.connState !== "connected" ||
-      this.connGen !== expectedGen ||
-      this.activeSessionId !== expectedSession ||
-      this.activeWindowId !== expectedWindow ||
-      this.focusedBlockId !== blockId
-    ) {
-      return false;
-    }
-    const curPane = this.panes.get(blockId);
-    if (!curPane || (expectedPane && curPane !== expectedPane) || !this._isPaneReadyForInput(curPane)) {
-      return false;
-    }
-    return this._isBlockVisible(blockId);
-  }
-
   _rejectInput(blockId) {
     if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
     else this._interruptInput(blockId);
@@ -4534,74 +4513,73 @@ export class RexRuneWorkspace {
     }
   }
 
-  async _pasteFromClipboard(blockId = this.focusedBlockId) {
-    if (!blockId) return;
-    const pane = this.panes.get(blockId);
-    const guard = {
-      blockId,
-      expectedGen: this.connGen,
-      selectionEpoch: this.slots.selectionEpoch,
-      expectedSession: this.activeSessionId,
-      expectedWindow: this.activeWindowId,
-      expectedPane: pane,
-    };
-    if (!this._canDispatchPaste(guard)) return this._rejectInput(blockId);
-    if (this.config.pending) return this.config.discard(this.config.pending);
-    this.pendingClipboardReads.set(blockId, (this.pendingClipboardReads.get(blockId) || 0) + 1);
-    try {
-      const text = await navigator.clipboard.readText();
-      // Revalidate active workspace, window, focus, pane identity & visibility after async clipboard read (R4-P1-02)!
-      if (!this._canDispatchPaste(guard)) {
-        return this._rejectInput(blockId);
-      }
-      if (text && this._inputContext()) this._pasteIntoBlock(blockId, text, guard);
-    } catch {
-      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-      if (!this._canDispatchPaste(guard) || !this._inputContext()) return;
-      this._activePasteModalBlockId = blockId;
-      this.modals.openManualPaste({
-        onSubmit: value => this._pasteIntoBlock(blockId, value, guard),
-        onClose: () => {
-          this._activePasteModalBlockId = null;
-          this._restoreTerminalFocus();
-        },
-      });
-    } finally {
-      const rem = (this.pendingClipboardReads.get(blockId) || 1) - 1;
-      if (rem <= 0) this.pendingClipboardReads.delete(blockId);
-      else this.pendingClipboardReads.set(blockId, rem);
-    }
+  _pasteFromClipboard(blockId = this.focusedBlockId) {
+    return this._pasteIntoBlock(blockId);
   }
 
-  _pasteIntoBlock(
-    blockId,
-    rawText,
-    {
-      expectedGen = this.connGen,
-      selectionEpoch = this.slots.selectionEpoch,
-      expectedSession = this.activeSessionId,
-      expectedWindow = this.activeWindowId,
-      expectedPane = this.panes.get(blockId),
-    } = {},
-  ) {
-    const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch };
-    if (!this._canDispatchPaste(guard)) return this._rejectInput(blockId);
-    // A later Enter cannot safely submit a command missing its pasted text.
-    if (this.config.pending) return this.config.discard(this.config.pending);
-    const { text, stripped } = sanitizePasteText(rawText);
-    if (!text) {
-      if (stripped) this._toast("Blocked paste containing only unsafe control characters", "warn");
-      return;
-    }
-    const send = async () => {
-      const ctx = this._inputContext();
-      if (!ctx || !expectedSession || !this._canDispatchPaste(guard)) return this._rejectInput(blockId);
-      if (this.config.pending) return this.config.discard(this.config.pending);
-      this._markOperatorActivity();
-      const current = () => this._validInput(ctx) && this._canDispatchPaste(guard);
-      const pending = this.config.hold(ctx, current);
+  // Own the same input queue from the first clipboard read to the gateway
+  // reply. Manual entry and confirmation start a fresh input epoch.
+  async _pasteIntoBlock(blockId, rawText) {
+    const { config } = this;
+    const ctx = this._inputContext();
+    if (!blockId || !ctx || ctx.pane.blockId !== blockId || ctx.copy) return;
+    const epoch = this.slots.selectionEpoch;
+    const ready = () => this.slots.selectionEpoch === epoch && this._sameDestination(ctx) &&
+      this._isPaneReadyForInput(ctx.pane) && this._isBlockVisible(blockId);
+    const reject = () => this._rejectInput(blockId);
+    const busy = () => {
+      if (!config.pending) return false;
+      if (config.pending.ctx.pane === ctx.pane) config.discard(config.pending);
+      reject();
+      return true;
+    };
+    if (!ready()) return reject();
+    if (busy()) return;
+    const hold = input => config.hold(input, () => this._validInput(input) && ready());
+    const close = () => {
+      this._activePasteModalBlockId = null;
+      this._restoreTerminalFocus();
+    };
+    let pending;
+    if (rawText === undefined) {
+      pending = hold(ctx);
       try {
-        await this._rpc(rexRpc.blockPaste(expectedSession, blockId, text));
+        rawText = await navigator.clipboard.readText();
+      } catch {
+        rawText = null;
+      }
+      if (config.pending !== pending) return;
+      if (pending.failed || !pending.current() || !rawText) {
+        const manual = rawText === null && pending.current() && !pending.failed && !pending.queue.length;
+        config.pending = null;
+        if (!manual) return reject();
+        this._activePasteModalBlockId = blockId;
+        this.modals.openManualPaste({
+          onSubmit: value => ready() ? this._pasteIntoBlock(blockId, value) : reject(),
+          onClose: close,
+        });
+        return;
+      }
+    }
+    const { text, stripped } = sanitizePasteText(rawText);
+    const confirm = stripped || (this.settings.confirmPaste && needsPasteConfirm(text, stripped));
+    if (pending && (!text || confirm)) {
+      config.pending = null;
+      // Do not replay keys typed before a safety prompt appeared.
+      if (pending.queue.length) return reject();
+      pending = null;
+    }
+    if (!text) return reject();
+    const send = async () => {
+      if (!pending) {
+        const input = this._inputContext();
+        if (!input || input.copy || !ready()) return reject();
+        if (busy()) return;
+        pending = hold(input);
+      }
+      this._markOperatorActivity();
+      try {
+        await this._rpc(rexRpc.blockPaste(ctx.session, blockId, text));
       } catch (err) {
         // Raw bytes are safe only after an explicit unsupported response.
         // A timeout or lost reply may already have applied the paste.
@@ -4609,7 +4587,7 @@ export class RexRuneWorkspace {
           if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
           return;
         }
-        if (current() && !err?.unconfirmed && ["method_not_allowed", "unsupported"].includes(err?.code)) {
+        if (pending.current() && !err?.unconfirmed && ["method_not_allowed", "unsupported"].includes(err?.code)) {
           const bracketed = this.wasm.cursorAndModes(ctx.pane.handle).modes & MODE_BRACKETED_PASTE;
           pending.queue.unshift([bracketed ? `\x1b[200~${text}\x1b[201~` : text, true]);
         } else {
@@ -4620,7 +4598,7 @@ export class RexRuneWorkspace {
       this.config.release(pending);
       if (pending.failed || pending.queue.length) this._rejectInput(blockId);
     };
-    if (stripped || (this.settings.confirmPaste && needsPasteConfirm(text, stripped))) {
+    if (confirm) {
       const lines = text.split(/\r?\n/).length;
       const warnNote = stripped ? " Unsafe escape/control characters were removed." : "";
       this._activePasteModalBlockId = blockId;
@@ -4630,14 +4608,8 @@ export class RexRuneWorkspace {
         cancelLabel: "Cancel",
         confirmLabel: "Paste",
         danger: false,
-        onConfirm: () => {
-          this._activePasteModalBlockId = null;
-          send();
-        },
-        onClose: () => {
-          if (this._activePasteModalBlockId === blockId) this._activePasteModalBlockId = null;
-          this._restoreTerminalFocus();
-        },
+        onConfirm: send,
+        onClose: close,
       });
     } else {
       send();

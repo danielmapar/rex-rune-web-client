@@ -313,10 +313,20 @@ async function runDesktopSuites() {
   await page.waitForSelector(".rr-tab", { timeout: 10_000 });
   await page.waitForSelector(".rr-pane-canvas", { timeout: 10_000 });
 
-  const hasGL = await page.evaluate(() => Boolean(document.createElement("canvas").getContext("webgl2")));
+  const { hasGL, software, renderer } = await page.evaluate(() => {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    const slot = window.__rexRuneApp;
+    return {
+      hasGL: !!gl,
+      software: info && /swiftshader|llvmpipe|softpipe/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)),
+      renderer: slot.panes.get(slot.focusedBlockId).renderer.gl ? "WebGL2" : "Canvas2D",
+    };
+  });
+  if (software || !hasGL) assert.equal(renderer, "Canvas2D", "Automatic mode avoids software WebGL");
   if (!webkit && !firefox) assert.ok(hasGL, "Chromium must exercise WebGL2");
   if (firefoxGL) assert.ok(hasGL, "Firefox WebGL2 required for --firefox-webgl");
-  console.log("Desktop renderer", hasGL ? "WebGL2" : "Canvas2D fallback");
+  console.log("Desktop renderer", renderer, "WebGL2 available", hasGL);
 
   await runStep("1. Zero literal 'null'/'undefined' & canonical Rex rev-31 tab names", async () => {
     const bodyText = await page.evaluate(() => document.body.innerText);
@@ -354,6 +364,8 @@ async function runDesktopSuites() {
       return titles[0] === "builds" && titles[1] === "driver-main";
     });
 
+    // Exercise explicit WebGL even on a software-only CI machine.
+    await page.evaluate(() => window.__rexRuneApp._updateSettings({ renderer: "webgl2" }));
     // Switch Tab 2 -> Tab 1 -> Tab 2 and verify WebGL2 context stays live (NOT downgraded to Canvas2D -> R2-P1-1!)
     await page.locator(".rr-tab .rr-tab-main").nth(0).click();
     await page.locator(".rr-tab .rr-tab-main").nth(1).click();

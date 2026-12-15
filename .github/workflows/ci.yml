@@ -44,3 +44,4 @@ jobs:
           npm run test:e2e
           npm run test:e2e -- --webkit
           npm run test:e2e -- --firefox
+          xvfb-run -a npm run test:e2e -- --firefox-webgl

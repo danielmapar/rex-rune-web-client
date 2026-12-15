@@ -103,6 +103,89 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await page.reload();
       await page.waitForSelector(".rr-pane-canvas");
     });
+    await step("Paste shortcuts keep Enter behind both the clipboard read and the gateway", async () => {
+      await page.locator(".rr-pane-canvas").first().click();
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        window.inputLog = [];
+        app.transport.sendInput = (id, text) => { window.inputLog.push(text); return true; };
+        const rpc = app._rpc.bind(app);
+        app._rpc = (req, ...args) => {
+          if (req.method !== "block.event" || req.payload.event?.type !== "paste") return rpc(req, ...args);
+          window.inputLog.push("paste");
+          return new Promise(resolve => { window.confirmPaste = resolve; });
+        };
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          readText: () => new Promise((resolve, reject) => { window.clip = { resolve, reject }; }),
+        } });
+      });
+      const log = () => page.evaluate(() => window.inputLog);
+      await press("Control+Shift+v");
+      await press("Enter");
+      assert.deepEqual(await log(), []);
+      await page.evaluate(() => window.clip.resolve("example"));
+      assert.deepEqual(await log(), ["paste"]);
+      await page.evaluate(() => window.confirmPaste({}));
+      assert.deepEqual(await log(), ["paste", "\r"]);
+
+      for (const outcome of ["denied", "empty", "multiline"]) {
+        await press("Control+Shift+v");
+        await press("Enter");
+        await page.evaluate(result => {
+          if (result === "denied") window.clip.reject(Error("denied"));
+          else window.clip.resolve(result === "empty" ? "" : "one\ntwo");
+        }, outcome);
+        await page.getByRole("button", { name: "Review terminal" }).click();
+        assert.deepEqual(await log(), ["paste", "\r"]);
+      }
+
+      // Denying access with no suffix still allows manual entry.
+      await press("Control+Shift+v");
+      await page.evaluate(() => window.clip.reject(Error("denied")));
+      await page.getByLabel("Text to paste").fill("example");
+      await page.getByRole("button", { name: "Paste", exact: true }).click();
+      assert.deepEqual(await log(), ["paste", "\r", "paste"]);
+      await page.evaluate(() => window.confirmPaste({}));
+
+      // A second pane cannot submit a command missing its paste.
+      await press("Control+Shift+v");
+      await page.evaluate(() => window.clip.resolve("first"));
+      await page.evaluate(() => window.__rexRuneApp._splitPane("right"));
+      await page.locator(".rr-pane-canvas").last().click();
+      await press("Control+Shift+v");
+      await press("Enter");
+      await page.getByRole("button", { name: "Review terminal" }).click();
+      await page.evaluate(() => window.confirmPaste({}));
+      assert.deepEqual(await log(), ["paste", "\r", "paste", "paste"]);
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
+    await step("Delayed pane replies leave Activity navigation and Enter in the sidebar", async () => {
+      await page.locator(".rr-pane-canvas").first().click();
+      await page.evaluate(() => {
+        const app = window.__rexRuneApp;
+        window.inputLog = [];
+        app.transport.sendInput = (id, text) => { window.inputLog.push(text); return true; };
+        const rpc = app._rpc.bind(app);
+        app._rpc = (req, ...args) => req.method === "session.zoom_block"
+          ? new Promise(resolve => { window.doneZoom = resolve; }) : rpc(req, ...args);
+        window.zoom = app._zoomBlock(app.focusedBlockId);
+      });
+      await press("Control+Shift+a");
+      const row = () => page.evaluate(() => document.activeElement.dataset.windowId);
+      const id = await row();
+      assert.ok(id);
+      await page.evaluate(async () => { window.doneZoom({}); await window.zoom; });
+      assert.equal(await row(), id);
+      await press("ArrowUp");
+      const next = await row();
+      assert.ok(next && next !== id);
+      await press("Enter");
+      assert.equal(await page.evaluate(() => window.__rexRuneApp.activeWindowId), next);
+      assert.deepEqual(await page.evaluate(() => window.inputLog), []);
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");

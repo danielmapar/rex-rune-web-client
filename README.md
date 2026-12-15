@@ -4,9 +4,11 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway that negotiates the Rex API. The stable server baseline is Rex 1.0.1 (revision 31).
 
-## What's new in web client 0.3.7
+## What's new in web client 0.3.8
 
-An outstanding paste holds subsequent typing, including Enter, until the gateway responds. A rejected paste or write requests a prompt review. Late pane replies leave the sidebar filter focused.
+When you press **Ctrl+Shift+V**, the terminal holds subsequent keystrokes until it has read the clipboard and the gateway has accepted the paste. If the paste is interrupted, check the command in the terminal before continuing. Only one paste or Rex action can run at a time in each slot. A second paste prompts you to review the terminal and retry it. Activity navigation and the sidebar filter keep focus when a delayed pane reply arrives.
+
+New installations default to **Automatic** under Settings → Terminal → Rendering engine. This prefers WebGL2 on hardware and uses Canvas2D when the browser reports a major performance limitation or identifies SwiftShader, llvmpipe or softpipe. The renderer name is checked locally. Browsers can withhold it. Existing renderer preferences stay in place.
 
 Find keeps the selection during redraws. Moving a tab respects subsequent navigation. After a sign-in refresh the client asks you to review discarded input before typing again. Mouse motion stays out of the reconnect buffer.
 

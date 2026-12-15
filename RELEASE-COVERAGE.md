@@ -1,4 +1,4 @@
-# Browser coverage for web client 0.3.7
+# Browser coverage for web client 0.3.8
 
 The baseline was the web client at [5338d92](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92c3e60db43f3184c4567c8abbe318ce332). The comparison covers the changes from Rex Rune 0.19.0 through [0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0), [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1) and [0.21.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.21.0). This is a browser implementation, with an optional helper for Unix gateway operators.
 
@@ -23,6 +23,12 @@ The baseline was the web client at [5338d92](https://github.com/danielmapar/rex-
 The gateway owns HELLO/WELCOME and reports the negotiated revision in `ready`. The browser reads that value through 41. It never promotes it from `server.version`. The [protocol notes](https://github.com/shuv1337/rex-rune/blob/v0.21.0/docs/server-api41.md) describe the optional policy and audio data that the desktop terminal also leaves unused. The browser has no native package manager. Signed RPM repositories, toolkit and driver changes, and native window frames remain desktop-specific.
 
 The browser handles window activation, display refresh and native select popups. The desktop Rune toolkit changes for X11, Wayland, ProMotion, AT-SPI and software OpenGL, the desktop installer and its publishing process do not ship in this client. A web deployment should revalidate its manifest and unversioned assets on reload or atomically switch versioned asset paths. Idle reconnect limits apply independently to each connection.
+
+## Input and rendering limits
+
+[Browser interaction tests](tests/e2e/release.mjs) cover the clipboard shortcut before permission resolves, rejected and manual pastes, switching panes while waiting for a reply, and keyboard navigation in Activity. The [desktop suite](tests/e2e/run-e2e.mjs) checks automatic software fallback and explicit WebGL2 selection separately.
+
+The grid stores a single code point per cell. Combining marks and emoji sequences may render or copy incompletely. The WebGL2 atlas uses a single color for each glyph. Cursor blinking uses a translucent block so the character beneath it stays visible.
 
 ## Test environments
 
