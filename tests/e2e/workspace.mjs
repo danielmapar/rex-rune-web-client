@@ -252,6 +252,10 @@ export async function exerciseWorkspace(browser, port, runStep, checkAxe) {
       await builder.locator("canvas").click();
       await page.evaluate(async () => { window.finishPaste("late"); await window.paste; });
       assert.deepEqual(await page.evaluate(() => window.pastes), []);
+      // Returning to the same pane cannot make an old clipboard read safe.
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "Review terminal" }).click();
+      assert.deepEqual(await page.evaluate(() => window.sent), [["block:builder-01-1", "a"]]);
       await menu(builder);
       await action("slot.swap").click();
       await root.locator('[data-block-id="block:builder-01-1"]').waitFor();

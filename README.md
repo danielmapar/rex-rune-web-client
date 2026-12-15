@@ -4,9 +4,9 @@
 
 A browser terminal for [Superlogical Rex](https://www.superlogical.com/rex/) built with Rust WebAssembly, WebGL2 and a Canvas2D fallback. The web client has its own version numbers and connects through a gateway that negotiates the Rex API. The stable server baseline is Rex 1.0.1 (revision 31).
 
-## What's new in web client 0.3.4
+## What's new in web client 0.3.5
 
-If a tab is still synchronizing when you type, the client stops and asks you to review the prompt. This keeps Enter from running the tail of a command. A late New Tab response respects a newer selection. Held shortcut prefixes work until the sequence timeout. Terminals without SGR mouse reporting retain local selection and scrolling.
+When a tab is synchronizing or reconnecting, interrupted typing opens a prompt for review. Press Escape or select **Review terminal** to continue. Spaces and Enter keep the prompt open. Late tab, split, float and undo responses respect a newer tab selection. Held shortcut prefixes work until the sequence timeout. Terminals without SGR mouse reporting retain local selection and scrolling.
 
 In 0.3.3, selecting a cached tab displays it immediately. Holding a shortcut no longer creates additional tabs. Settings keeps an update indicator after the notification disappears.
 
@@ -138,7 +138,7 @@ For device verification, take control in portrait, type and compose text near th
 </script>
 ```
 
-Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up 0.3.3. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
+Serve the built files and manifest together from the same origin. The optional `manifestUrl` is a deployment check. For an upgrade, it verifies the size and SHA-256 digest of every runtime file against the manifest before offering a reload. It requires HTTPS or localhost for Web Crypto. Module additions and removals are allowed inside the same build directory. Invalid layouts require a manual reload once deployment finishes. Open tabs running 0.2.3 need one manual reload to pick up the new client. It trusts the host and does not authenticate a release signature. A custom transport can enable extra slots by implementing `fork()` to return a fresh, independent adapter. Keep the object returned by `mountRexRuneClient` for `onActivate()`, `onDeactivate()`, `getAttentionSummary()` and `dispose()` across all slots.
 
 For script prompts, call `await app.choose("Select a project", [{ id: "src", label: "Source" }])`. It returns the selected ID or `null` on cancellation. The host handles the result. No script text is sent to a terminal.
 

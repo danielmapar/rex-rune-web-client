@@ -334,11 +334,8 @@ export class ConfigController {
       if (this.pending === pending) this.pending = null;
       if (relay && c.relay === relay) c.relay = null;
       if ((pending.failed || pending.queue.length) && !host.slotClosed) {
-        const message = "Input discarded during Rex action. Check the command before continuing.";
-        if (current() && host.modals) {
-          host.modals.openConfirm({ title: "Input interrupted", message, danger: false,
-            confirmLabel: "Review terminal", cancelLabel: "Dismiss", onClose: () => host._restoreTerminalFocus() });
-        } else host._toast(message, "warn");
+        if (current() && host.modals) host.modals.openInterrupted(() => host._restoreTerminalFocus());
+        else host._toast("Input discarded during Rex action. Check the command before continuing.", "warn");
       }
     }
   }

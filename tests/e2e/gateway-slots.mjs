@@ -64,9 +64,14 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     await page.keyboard.type("abc");
     send(builder.socket, { ...lifecycle, type: "block.hydrated" });
     await page.getByText("Input interrupted", { exact: true }).waitFor();
-    await page.keyboard.type("d");
+    await page.waitForFunction(() => window.__rexRuneApp.slots.selected.panes.get("block:gw-1").hydrated);
+    await page.keyboard.type(" end of command");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(" second line");
     await page.keyboard.press("Enter");
     assert.deepEqual(await page.evaluate(() => window.typed), []);
+    await page.getByRole("button", { name: "Review terminal" }).click();
     await page.locator(".rr-root").last().locator(".rr-pane-canvas").first().click();
     // A failed sequence must forward the tail without looking it up
     // again as a standalone shortcut or starting a second sequence.
@@ -236,8 +241,25 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     });
     await page.keyboard.type("ok");
     assert.equal(await page.evaluate(() => window.afterReconnect.join("")), "ok");
+    // An ordinary dropped connection must also stop typing. Space,
+    // Enter and the rest of a line cannot dismiss the warning.
+    const dropped = connections.at(-1);
+    dropped.socket.end(Buffer.from([0x88, 0x02, 0x03, 0xf3]));
+    await page.waitForFunction(() => window.__rexRuneApp.connState === "reconnecting");
+    await page.keyboard.type("echo");
+    await page.getByText("Input interrupted", { exact: true }).waitFor();
+    await page.waitForFunction(() => {
+      const s = window.__rexRuneApp;
+      return s.connState === "connected" && s.panes.get("block:gw-1")?.hydrated;
+    });
+    await page.keyboard.type(" suffix after reconnect");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => window.afterReconnect.join("")), "ok");
+    await page.keyboard.press("Escape");
+    await page.keyboard.type("again");
+    assert.equal(await page.evaluate(() => window.afterReconnect.join("")), "okagain");
     const current = connections.at(-1);
-    assert.notEqual(current, driver);
+    assert.notEqual(current, dropped);
     // A server disconnect must withdraw its prompt without answering it on
     // a replacement connection. Close code 1000 suppresses reconnect.
     send(current.socket, { ...prompt, id: "interrupted" });

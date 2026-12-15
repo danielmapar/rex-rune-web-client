@@ -306,14 +306,14 @@ test("failed action with buffered input stops typing for operator review", async
   const config = new ConfigController({
     options: { localTargetId: "pc" }, selectedTargetId: "pc", connState: "connected", windowFocused: true,
     _inputContext: () => ctx, _validInput: () => true, _rpc: () => call.promise, _toast() {},
-    modals: { openConfirm: opts => { modal = opts; } },
+    modals: { openInterrupted: onClose => { modal = onClose; } },
   });
   config.value = parseConfig({ bindings: [] });
   const running = config.run(config, "test");
   config.buffer("b", "prefix", true);
   call.reject(Error("interrupted"));
   await running;
-  assert.match(modal.message, /Input discarded/);
+  assert.equal(typeof modal, "function");
 });
 
 test("an overlapping bound key discards the rest of the command even when the RPC succeeds", async () => {
@@ -325,7 +325,7 @@ test("an overlapping bound key discards the rest of the command even when the RP
     _inputContext: () => ctx, _validInput: () => true, _toast: text => warnings.push(text),
     _rpc: desc => { requests.push(desc); return call.promise; },
     _sendPtyInput: () => assert.fail("incomplete command sent"),
-    modals: { openConfirm: shown.resolve },
+    modals: { openInterrupted: shown.resolve },
   });
   config.value = parseConfig({ bindings: [{ keys: ["ctrl+h"], action: "client.key.forward" }] });
   const key = { key: "h", ctrlKey: true };
@@ -337,7 +337,7 @@ test("an overlapping bound key discards the rest of the command even when the RP
   assert.deepEqual(config.pending.queue, []);
   assert.deepEqual(requests.map(r => r.method), ["client.key"]);
   call.resolve({ handled: true });
-  assert.match((await shown.promise).message, /Input discarded/);
+  assert.equal(typeof await shown.promise, "function");
   ctx.copy = true;
   await config.run(config, "check");
   ctx.copy = false;
@@ -484,4 +484,27 @@ test("a blocked mode sequence cannot fall through to the root binding", () => {
   assert.ok(config.key({ key: "j", ctrlKey: true }));
   assert.ok(config.key({ key: "h", ctrlKey: true }));
   assert.equal(config.key({ key: "x" }), undefined);
+});
+
+test("a later tab choice wins over delayed split, float and undo replies", async () => {
+  const { RexRuneWorkspace } = await import("../../dist/ui/workspace.js");
+  const proto = RexRuneWorkspace.prototype;
+  for (const action of ["_splitPane", "_newFloatingPane", "_undoClose"]) {
+    const rpc = Promise.withResolvers();
+    const slot = {
+      connGen: 1, _navigation: 0, slots: { selectionEpoch: 1 }, _navigationGuard: proto._navigationGuard,
+      activeSessionId: "s", activeWindowId: "first", focusedBlockId: "a", _splitPane: proto._splitPane,
+      serverInfo: { apiRevision: 31 }, history: { until: [100], refresh() {} },
+      _rpc: () => rpc.promise, _refreshSessionView: async () => ({}), _bootstrapSessions() {},
+      _ensureFloatGeom() {}, _syncSubscriptions() {}, _renderAll({ focusTerminal }) { assert.equal(focusTerminal, false); },
+      _toast: msg => assert.fail(msg),
+    };
+    const pending = proto[action].call(slot, "right");
+    slot._navigation++;
+    slot.activeWindowId = "other";
+    slot.focusedBlockId = "b";
+    rpc.resolve({ session_id: "s", window_id: "first", block_ids: ["new"] });
+    await pending;
+    assert.deepEqual([slot.activeWindowId, slot.focusedBlockId], ["other", "b"]);
+  }
 });

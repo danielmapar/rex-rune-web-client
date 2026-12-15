@@ -48,9 +48,16 @@ export async function releaseWorkflows(browser, port, step, axe) {
         pane.canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: x + 20, clientY: y + 20, bubbles: true }));
         const selected = pane.selecting;
         window.dispatchEvent(new MouseEvent("mouseup"));
-        return [app.activeWindowId, selected];
+        const deltas = [];
+        const scroll = app.wasm.scrollLines;
+        app.wasm.scrollLines = (_, lines) => deltas.push(lines);
+        for (const dy of [0.25, 0.75, -2]) {
+          pane.canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 1, cancelable: true }));
+        }
+        app.wasm.scrollLines = scroll;
+        return [app.activeWindowId, selected, deltas];
       });
-      assert.deepEqual(result, ["window:workstation-2", true]);
+      assert.deepEqual(result, ["window:workstation-2", true, [1, -2]]);
       await page.reload();
       await page.waitForSelector(".rr-pane-canvas");
     });

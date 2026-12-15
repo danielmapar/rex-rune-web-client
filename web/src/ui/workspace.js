@@ -1285,13 +1285,6 @@ export class RexRuneWorkspace {
         }
         pane.hydrating = false;
         pane.hydrated = true;
-        // Never let a later Enter execute a suffix after losing a prefix.
-        if (pane.interrupted && this._inputContext()?.pane === pane) {
-          this.modals.openConfirm({ title: "Input interrupted", danger: false,
-            message: "Input was discarded while the pane synchronized. Check the prompt before typing again.",
-            cancelLabel: "Dismiss", confirmLabel: "Review terminal", onClose: () => this._restoreTerminalFocus() });
-        }
-        pane.interrupted = false;
         pane._warnedNotReady = false;
         pane.dirty = true;
         this._flushReauthInput(bid);
@@ -2629,21 +2622,8 @@ export class RexRuneWorkspace {
     this._renderStage();
   }
 
-  async _newFloatingPane() {
-    if (!this.activeSessionId || !this.focusedBlockId) return;
-    try {
-      const res = await this._rpc(rexRpc.newSplit(this.activeSessionId, this.focusedBlockId, "right"));
-      const newBid = res?.block_ids?.[0] || res?.block_id || null;
-      await this._refreshSessionView(this.activeSessionId);
-      if (newBid) {
-        this._ensureFloatGeom(newBid);
-        this.focusedBlockId = newBid;
-      }
-      this._renderAll({ focusTerminal: true });
-      this._syncSubscriptions();
-    } catch (err) {
-      this._toast(`New floating pane failed: ${err.message}`, "crit");
-    }
+  _newFloatingPane() {
+    return this._splitPane("right", true);
   }
 
   _renderLayoutNode(node, totalBlocks, blockMap) {
@@ -3140,14 +3120,15 @@ export class RexRuneWorkspace {
       }
     }, { signal });
 
+    let wheelRemainder = 0;
     canvas.addEventListener("wheel", (ev) => {
       if (!this.wasm) return;
       const vp = pane.viewportEl;
       const maxY = vp ? Math.max(0, vp.scrollHeight - vp.clientHeight) : 0;
       const maxX = vp ? Math.max(0, vp.scrollWidth - vp.clientWidth) : 0;
+      const ch = pane.renderer?.cellCssH || 16;
+      const scale = ev.deltaMode === 1 ? ch : (ev.deltaMode === 2 ? (vp?.clientHeight || 300) : 1);
       if (vp && (maxY > 0 || maxX > 0)) {
-        const ch = pane.renderer?.cellCssH || 16;
-        const scale = ev.deltaMode === 1 ? ch : (ev.deltaMode === 2 ? (vp.clientHeight || 300) : 1);
         const dx = (ev.deltaX || (ev.shiftKey ? ev.deltaY : 0)) * scale;
         const dy = (ev.shiftKey ? 0 : ev.deltaY) * scale;
         let panned = false;
@@ -3187,21 +3168,23 @@ export class RexRuneWorkspace {
           return;
         }
       }
-      if (ev.deltaY === 0) {
-        ev.preventDefault();
-        return;
-      }
       ev.preventDefault();
+      if (!ev.deltaY) return;
+      if (wheelRemainder * ev.deltaY < 0) wheelRemainder = 0;
+      wheelRemainder += ev.deltaY * scale / ch;
+      const lines = Math.trunc(wheelRemainder);
+      if (!lines) return;
+      wheelRemainder -= lines;
       const cm = this.wasm.cursorAndModes(pane.handle);
       const mouseTracking = tracksMouse(cm.modes);
       if (mouseTracking && !ev.shiftKey && !this._isCopyMode(pane)) {
         const rect = canvas.getBoundingClientRect();
         const { row, col } = pane.renderer.pointToCell(ev.clientX - rect.left, ev.clientY - rect.top);
-        const btn = ev.deltaY < 0 ? 64 : 65;
-        this._sendMouseSgr(pane.blockId, btn, col + 1, row + 1, true, cm.modes);
+        for (let n = 0; n < Math.min(8, Math.abs(lines)); n++) {
+          this._sendMouseSgr(pane.blockId, lines < 0 ? 64 : 65, col + 1, row + 1, true, cm.modes);
+        }
         return;
       }
-      const lines = ev.deltaY < 0 ? -3 : 3;
       this.wasm.scrollLines(pane.handle, lines);
       pane.dirty = true;
     }, { passive: false, signal });
@@ -3800,6 +3783,7 @@ export class RexRuneWorkspace {
 
   _focusBlock(blockId) {
     if (!blockId) return;
+    this._navigation++;
     const prevId = this.focusedBlockId;
     const changed = prevId !== blockId;
     this.focusedBlockId = blockId;
@@ -4034,14 +4018,19 @@ export class RexRuneWorkspace {
     });
   }
 
+  _navigationGuard() {
+    const intent = ++this._navigation, gen = this.connGen, slot = this.slots.selectionEpoch;
+    return () => !this.slotClosed && gen === this.connGen && intent === this._navigation && slot === this.slots.selectionEpoch;
+  }
+
   async _newWindow(sessionId) {
     if (!sessionId) return;
-    const navigation = ++this._navigation, gen = this.connGen, slot = this.slots.selectionEpoch;
+    const current = this._navigationGuard(), gen = this.connGen;
     try {
       const res = await this._rpc(rexRpc.newWindow(sessionId));
       const view = await this._refreshSessionView(sessionId, gen);
       if (!view || gen !== this.connGen || this.slotClosed) return;
-      if (navigation !== this._navigation || slot !== this.slots.selectionEpoch) {
+      if (!current()) {
         this._scheduleChromeRender();
         return;
       }
@@ -4246,14 +4235,17 @@ export class RexRuneWorkspace {
     });
   }
 
-  async _splitPane(direction) {
-    if (!this.activeSessionId || !this.focusedBlockId) return;
+  async _splitPane(direction, floating = false) {
+    const session = this.activeSessionId, gen = this.connGen;
+    if (!session || !this.focusedBlockId) return;
+    const current = this._navigationGuard();
     try {
-      const res = await this._rpc(rexRpc.newSplit(this.activeSessionId, this.focusedBlockId, direction));
-      await this._refreshSessionView(this.activeSessionId);
-      const newBid = res?.block_ids?.[0] || res?.block_id || null;
-      if (newBid) this.focusedBlockId = newBid;
-      this._renderAll({ focusTerminal: true });
+      const res = await this._rpc(rexRpc.newSplit(session, this.focusedBlockId, direction));
+      if (!await this._refreshSessionView(session, gen) || this.slotClosed || gen !== this.connGen) return;
+      const newBid = res?.block_ids?.[0] || res?.block_id;
+      if (newBid && floating) this._ensureFloatGeom(newBid);
+      if (newBid && current()) this.focusedBlockId = newBid;
+      this._renderAll({ focusTerminal: current() });
       this._syncSubscriptions();
     } catch (err) {
       this._toast(`Split failed: ${err.message}`, "crit");
@@ -4359,6 +4351,7 @@ export class RexRuneWorkspace {
     try {
       if (this.serverInfo.apiRevision < 20) return;
       const gen = this.connGen;
+      const current = this._navigationGuard();
       const res = await this._rpc(rexRpc.undoClose());
       if (this.slotClosed || gen !== this.connGen) return;
       this.history.until.pop();
@@ -4369,7 +4362,8 @@ export class RexRuneWorkspace {
         this._renderChrome();
         return;
       }
-      await this._bootstrapSessions();
+      await this._bootstrapSessions(gen);
+      if (!current()) return;
       if (res?.session_id) this.activeSessionId = res.session_id;
       if (res?.window_id) this.activeWindowId = res.window_id;
       this._renderAll({ focusTerminal: true });
@@ -4543,9 +4537,12 @@ export class RexRuneWorkspace {
 
   _refusePaste(blockId) {
     if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-    else {
-      const pane = this.panes.get(blockId);
-      if (pane?.hydrating && this._inputContext()?.pane === pane) pane.interrupted = true;
+    else this._interruptInput(blockId);
+  }
+
+  _interruptInput(blockId) {
+    if (this._inputContext()?.pane.blockId === blockId) {
+      this.modals.openInterrupted(() => this._restoreTerminalFocus());
     }
   }
 
@@ -4567,8 +4564,7 @@ export class RexRuneWorkspace {
       const text = await navigator.clipboard.readText();
       // Revalidate active workspace, window, focus, pane identity & visibility after async clipboard read (R4-P1-02)!
       if (!this._canDispatchPaste(guard)) {
-        if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-        return;
+        return this._refusePaste(blockId);
       }
       if (text && this._inputContext()) this._pasteIntoBlock(blockId, text, guard);
     } catch {
@@ -4687,10 +4683,7 @@ export class RexRuneWorkspace {
       if (!this.transport.sendInput(blockId, data)) {
         if (this._isReauthBuffering(blockId)) {
           this._poisonReauthBuffer(blockId);
-        } else if (!pane._warnedNotReady) {
-          pane._warnedNotReady = true;
-          this._toast("Terminal disconnected — input was not sent", "warn");
-        }
+        } else if (follow) this._interruptInput(blockId);
         return false;
       }
       return true;
@@ -4705,7 +4698,7 @@ export class RexRuneWorkspace {
       return this._bufferReauthInput(blockId, data);
     }
     if (!follow) return false;
-    if (this.connState === "connected") pane.interrupted = true;
+    this._interruptInput(blockId);
     if (!pane._warnedNotReady) {
       pane._warnedNotReady = true;
       this._toast(

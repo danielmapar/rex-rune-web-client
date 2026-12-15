@@ -37,7 +37,10 @@ export class ModalController {
 
     this._boundKey = (ev) => {
       if (this.backdropEl.hidden) return;
-      if (ev.key === "Escape") {
+      if (this.interrupted && (ev.key === " " || ev.key === "Enter")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      } else if (ev.key === "Escape") {
         // If a shortcut recorder is active, its capture listener handles Escape.
         if (this._recorderCleanup) return;
         ev.preventDefault();
@@ -95,6 +98,7 @@ export class ModalController {
 
   _show(title, bodyNodes, footerNodes = [], { wide = false, onClose = null, initialFocusEl = null } = {}) {
     this._clearRecorder();
+    this.interrupted = initialFocusEl === this.boxEl;
     this.onOpen?.();
     this.onCloseCb = onClose;
     this.boxEl.className = `rr-modal${wide ? " wide" : ""}`;
@@ -176,6 +180,15 @@ export class ModalController {
     queueMicrotask(() => {
       input.select();
     });
+  }
+
+  // Focus the dialog itself. A space or Enter in the dropped command
+  // must not activate a button and send the rest to the shell.
+  openInterrupted(onClose) {
+    this._show("Input interrupted",
+      [el("p", { class: "rr-modal-copy", text: "Input discarded. Check the terminal before typing again. Press Escape to return." })],
+      [el("button", { type: "button", class: "rr-btn primary", text: "Review terminal", onClick: () => this.close() })],
+      { initialFocusEl: this.boxEl, onClose });
   }
 
   openConfirm({ title, message, cancelLabel = "Keep running", confirmLabel = "Close", danger = true, onConfirm, onClose }) {
