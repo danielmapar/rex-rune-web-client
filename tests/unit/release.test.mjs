@@ -279,3 +279,34 @@ test("later callers retry an expired shared probe within their own deadline", as
   assert.equal((await newer)[0].available, true);
   assert.equal(calls, 2);
 });
+
+test("an older inventory stops waiting for a later owner's shared probe at its own deadline", async t => {
+  const { createTargetDiscovery } = await import("../../scripts/gateway-targets.mjs");
+  let now = 0, aborted = false;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const start = Promise.withResolvers(), finish = Promise.withResolvers(), slow = Promise.withResolvers();
+  const discover = createTargetDiscovery(({ id }, signal) => {
+    if (id !== "shared") return slow.promise;
+    signal.addEventListener("abort", () => { aborted = true; });
+    start.resolve();
+    return finish.promise;
+  }, 0, 100);
+  const shared = { id: "shared" };
+  const older = discover([...[1, 2, 3, 4].map(i => ({ id: String(i) })), shared]);
+  now = 30;
+  t.mock.timers.tick(30);
+  const newer = discover([shared]);
+  now = 60;
+  t.mock.timers.tick(30);
+  slow.resolve(true);
+  await start.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  now = 100;
+  t.mock.timers.tick(40);
+  assert.equal((await older).at(-1).available, false);
+  assert.equal(aborted, false);
+  now = 110;
+  finish.resolve(true);
+  assert.equal((await newer)[0].available, true);
+});

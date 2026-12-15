@@ -4615,6 +4615,7 @@ export class RexRuneWorkspace {
     if (this.config.buffer(blockId, data, follow)) return true;
     this.cursorClock.reset();
     const pane = this.panes.get(blockId);
+    if (pane?.overlayActive) this.slots.requestFrame();
     // Refuse sending keyboard input to unmounted/minimized/copy-mode panes (P1-07)!
     if (!pane || !pane.mounted || this._isCopyMode(pane)) return false;
     this._markOperatorActivity();

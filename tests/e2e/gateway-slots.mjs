@@ -72,7 +72,12 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     assert.equal(versions(), count + 1);
     send(driver.socket, { type: "rpc_result", id: driver.actionId, ok: true, payload: {} });
     await page.waitForFunction(() => window.typed.join("") === "a");
-    await page.keyboard.press("Control+,");
+    const reads = () => driver.messages.filter(m => m.method === "client.keymap").length;
+    const beforeReload = reads();
+    send(driver.socket, { type: "rex.event", payload: { type: "keymap_changed", payload: { generation: 2 } } });
+    await waitFor(() => reads() === beforeReload + 1, "Observed live keymap reload");
+    await page.waitForFunction(() => !window.__rexRuneApp.config.loading);
+    await page.keyboard.press("Control+Shift+Digit1");
     await page.getByRole("tab", { name: "Shortcuts", exact: true }).click();
     await page.getByText("/local/init.lua", { exact: true }).waitFor();
     await page.getByText("/remote/init.lua", { exact: true }).waitFor();

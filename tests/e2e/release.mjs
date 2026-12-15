@@ -103,6 +103,21 @@ export async function releaseWorkflows(browser, port, step, axe) {
       console.log("100 cursor half-cycles", blink);
       assert.equal(blink.flips, 100);
       assert.equal(blink.repaints, 0);
+      // Even a no-echo input must wake the cursor before the next blink.
+      const visible = await page.evaluate(async () => {
+        const app = window.__rexRuneApp;
+        const pane = app.panes.get(app.focusedBlockId);
+        const send = app.transport.sendInput;
+        try {
+          app.transport.sendInput = () => true;
+          app.renderFrame(app.cursorClock.start + 300);
+          if (!pane.cursorEl.hidden) return false;
+          app._sendPtyInput(pane.blockId, "x");
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          return !pane.cursorEl.hidden;
+        } finally { app.transport.sendInput = send; }
+      });
+      assert.equal(visible, true);
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".rr-cursor-preview")).visibility === "visible");
       const fonts = await page.evaluate(() => [...window.__rexRuneApp.panes.values()].filter(p => p.mounted).map(p =>

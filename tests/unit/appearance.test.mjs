@@ -181,3 +181,22 @@ test("a failed clipboard write never claims copy or yank succeeded", async () =>
     assert.deepEqual(messages, [["Clipboard unavailable", "warn"]]);
   }
 });
+
+test("shared bindings match shifted symbols, leader keys and arbitrary modifier order", () => {
+  const actions = [];
+  const config = new ConfigController({
+    selectedTargetId: "pc", options: { localTargetId: "pc" }, connState: "connected",
+    windowFocused: true, _dispatchAction: name => actions.push(name),
+  });
+  config.value = parseConfig({ bindings: [
+    { keys: ["ctrl+shift+1"], action: "client.settings" },
+    { keys: ["ctrl+b", "%"], action: "client.tab.new" },
+    { keys: ["shift+ctrl+g"], action: "client.search" },
+  ] });
+  assert.ok(config.key({ key: "!", shiftKey: true, ctrlKey: true }));
+  assert.ok(config.key({ key: "b", ctrlKey: true }));
+  assert.ok(config.key({ key: "%", shiftKey: true }));
+  assert.ok(config.key({ key: "G", ctrlKey: true, shiftKey: true }));
+  assert.deepEqual(actions, ["client.settings", "client.tab.new", "client.search"]);
+  config.reset();
+});

@@ -31,3 +31,8 @@ for (const skip of [false, true]) {
   assert.ok(!windows(src).includes(tab));
 }
 console.log("PASS Rex API", revision, "tab transfer, normal and idle-shell close fields");
+const [last] = windows(src);
+assert.equal(windows(src).length, 1);
+rpc(rexRpc.transferWindow(src, last, dst, null, false));
+assert.equal(windows(dst).at(-1), last);
+console.log("PASS Rex API", revision, "last tab transfer");

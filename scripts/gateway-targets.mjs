@@ -61,7 +61,18 @@ export function createTargetDiscovery(probe, ttlMs = 5000, timeoutMs = 3000) {
     cache.delete(key);
     const owner = pending.get(key);
     if (owner) {
-      if (owner.deadline >= deadline) return owner.result;
+      if (owner.deadline === deadline) return owner.result;
+      if (owner.deadline > deadline) {
+        // The worker may have joined a probe from a newer inventory.
+        // Stop waiting at our deadline without cancelling that owner's work.
+        return new Promise(resolve => {
+          const timer = setTimeout(resolve, Math.ceil(deadline - performance.now()), false);
+          owner.result.then(value => {
+            clearTimeout(timer);
+            resolve(performance.now() < deadline && value);
+          });
+        });
+      }
       const epoch = generation;
       return owner.result.then(available => {
         if (!available && owner.signal.aborted && epoch === generation && performance.now() < deadline) {

@@ -131,6 +131,7 @@ server.on("upgrade", (req, socket) => {
             { keys: ["ctrl+j"], action: "client.mode.enter", args: { name: "jobs", once: true } },
             { keys: ["r"], mode: "jobs", action: "check" },
             { keys: ["ctrl+h"], action: "client.key.forward" },
+            { keys: ["shift+ctrl+1"], action: "client.settings" },
           ] : [{ keys: ["ctrl+j"], action: "client.settings", source: "this computer" }];
           wsSendText(socket, { type: "rpc_result", id: msg.id, ok: true, payload: {
             bindings: bindings.concat(msg.payload.defaults[0].bindings.map(b => ({ ...b, source: "web-defaults" }))),

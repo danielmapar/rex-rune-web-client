@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
+import { DEFAULT_SHORTCUTS } from "../../dist/keymap.js";
 import { ConfigController } from "../../dist/ui/config.js";
 import { closePolicy } from "../../dist/ui/closing.js";
 import { getSessionWindows, getWindowId, rexRpc } from "../../dist/rex-schema.js";
@@ -23,6 +24,8 @@ async function exercise(max) {
     if (max === 33) assert.equal(revision, 33);
     let next = 0;
     const calls = new Map(), methods = [];
+    const changed = Promise.withResolvers();
+    let defaults;
     const rpc = ({ method, payload }) => new Promise((resolve, reject) => {
       const id = String(++next);
       methods.push(method);
@@ -32,6 +35,7 @@ async function exercise(max) {
     ws.on("message", raw => {
       const { id, type, payload, error } = JSON.parse(raw);
       if (type === "event") {
+        if (payload.type === "keymap_changed") changed.resolve(payload.payload.generation);
         if (payload.type === "client_call_requested") void local.config.requested(payload.payload);
         return;
       }
@@ -63,6 +67,18 @@ async function exercise(max) {
       return slot;
     };
     const local = make("local"), remote = make("remote");
+    local._rpc = async desc => {
+      const result = await rpc(desc);
+      if (desc.method === "client.keymap") defaults = result.bindings;
+      return result;
+    };
+    await local.config.read();
+    for (const shortcut of DEFAULT_SHORTCUTS.filter(item => item.keys)) {
+      assert.ok(defaults.some(b => b.action === shortcut.id && b.keys.join(" ") === shortcut.keys), shortcut.keys);
+    }
+    assert.ok(local.config.value.bindings.every(b => b.action));
+    await rpc({ method: "server.config_reload", payload: {} });
+    assert.ok(await changed.promise);
     await local.config.read();
     const config = local.config.value;
     assert.ok(config.bindings.some(b => b.keys === "ctrl+g" && b.action === "list_probe"));
@@ -77,7 +93,7 @@ async function exercise(max) {
     assert.equal(handled, true);
     await remote.config.run(local.config, "list_probe");
     assert.deepEqual(methods.slice(-3), ["client.action", "session.list", "client.reply"]);
-    console.log("PASS WELCOME", revision, "Undo Close restored the same window, keymap, Lua key, named action and relay reply");
+    console.log("PASS WELCOME", revision, "default shortcuts, keymap_changed, Undo Close restoration, Lua key, named action and relay reply");
     return revision;
   } finally {
     ws.close();

@@ -8,8 +8,21 @@ const defaults = DEFAULT_SHORTCUTS.filter(s => s.keys).map(s => ({ keys: [s.keys
 const clientActions = new Set(actions.map(a => a.name));
 const source = "web-defaults";
 const list = value => Array.isArray(value) ? value.slice(0, 2048) : [];
-const sequence = keys => list(keys).slice(0, 8).map(key => String(key).toLowerCase()
-  .replace(/^(cmd|super)\+/, "ctrl+").replace(/\b(up|down|left|right)$/, "arrow$1")).join(" ");
+// Rex accepts either a printable symbol or its shifted key, and the
+// modifiers may arrive in a different order from KeyboardEvent.
+function canonical(chord) {
+  const parts = String(chord).toLowerCase().replace(/(?:cmd|super|meta|control)\+/g, "ctrl+").split("+");
+  let key = parts.pop().replace(/^(up|down|left|right)$/, "arrow$1");
+  if (!key && parts.pop() === "") key = "+";
+  if (!key || parts.some(m => !["ctrl", "alt", "shift"].includes(m))) return "";
+  const index = "!@#$%^&*()_+{}|:\"<>?~".indexOf(key);
+  if (index >= 0) {
+    key = "1234567890-=[]\\;',./`"[index];
+    parts.push("shift");
+  }
+  return [...["ctrl", "alt", "shift"].filter(m => parts.includes(m)), key].join("+");
+}
+const sequence = keys => list(keys).slice(0, 8).map(canonical).join(" ");
 
 export function parseConfig(reply) {
   if (!Array.isArray(reply?.bindings)) throw new Error("Invalid keymap");
@@ -172,7 +185,7 @@ export class ConfigController {
   // Return true for a consumed shortcut, false for an explicit unbinding
   // (send the original key to the terminal), undefined for ordinary routing.
   key(ev) {
-    const chord = eventToChord(ev);
+    const chord = canonical(eventToChord(ev));
     if (!chord) return;
     const sources = this.sources();
     if (!sources.length || ev.isComposing || !this.slot.windowFocused) return;
