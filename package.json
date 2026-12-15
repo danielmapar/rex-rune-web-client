@@ -1,6 +1,6 @@
 {
   "name": "rex-rune-web-client",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "MIT",
   "type": "module",
   "description": "Independent Superlogical Rex web client with Rust WebAssembly, WebGL2 and Canvas2D, inspired by Rex Rune.",

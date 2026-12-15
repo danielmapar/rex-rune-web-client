@@ -45,6 +45,29 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
       window.typed = [];
       window.__rexRuneApp.slots.selected.transport.sendInput = (_, text) => { window.typed.push(text); return true; };
     });
+    // Repeated keydown events are still one deliberate leader stroke.
+    await page.keyboard.down("Control");
+    await page.keyboard.down("b");
+    await page.keyboard.down("b");
+    await page.keyboard.up("b");
+    await page.keyboard.up("Control");
+    await page.keyboard.press("x");
+    await page.getByRole("tab", { name: "Terminal", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await page.evaluate(() => window.typed), []);
+
+    // Delay the actual gateway lifecycle and cross the ready boundary
+    // halfway through a command. Neither its suffix nor Enter may leak.
+    const lifecycle = { block_id: "block:gw-1", sub_gen: builder.messages.find(m => m.type === "subscribe" && m.blocks.length).sub_gens["block:gw-1"] };
+    send(builder.socket, { ...lifecycle, type: "block.hydrating" });
+    await page.waitForFunction(() => window.__rexRuneApp.slots.selected.panes.get("block:gw-1").hydrating);
+    await page.keyboard.type("abc");
+    send(builder.socket, { ...lifecycle, type: "block.hydrated" });
+    await page.getByText("Input interrupted", { exact: true }).waitFor();
+    await page.keyboard.type("d");
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await page.evaluate(() => window.typed), []);
+    await page.locator(".rr-root").last().locator(".rr-pane-canvas").first().click();
     // A failed sequence must forward the tail without looking it up
     // again as a standalone shortcut or starting a second sequence.
     for (const key of ["b", "g", "b", "b"]) await page.keyboard.press("Control+" + key);
@@ -93,7 +116,7 @@ export async function exerciseGatewaySlots(browser, port, { connections, probes,
     await page.evaluate(async () => {
       const s = window.__rexRuneApp.slots.selected;
       const { MODE_MOUSE_SGR } = await import("/dist/wasm-bridge.js");
-      for (let n = 0; n < 500; n++) s._sendMouseSgr(s.focusedBlockId, 35, n + 1, 1, true, MODE_MOUSE_SGR);
+      for (let n = 0; n < 500; n++) s._sendMouseSgr(s.focusedBlockId, n % 2 ? 35 : 65, n + 1, 1, true, MODE_MOUSE_SGR);
     });
     assert.equal(await page.evaluate(() => window.__rexRuneApp.slots.selected.config.pending.queue.length), 6);
     send(driver.socket, call("4", "server.version", secondServer));

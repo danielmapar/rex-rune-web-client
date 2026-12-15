@@ -1,4 +1,4 @@
-# Browser coverage for web client 0.3.3
+# Browser coverage for web client 0.3.4
 
 The baseline was the web client at [5338d92](https://github.com/danielmapar/rex-rune-web-client/commit/5338d92c3e60db43f3184c4567c8abbe318ce332). The comparison covers the changes from Rex Rune 0.19.0 through [0.20.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.0), [0.20.1](https://github.com/shuv1337/rex-rune/releases/tag/v0.20.1) and [0.21.0](https://github.com/shuv1337/rex-rune/releases/tag/v0.21.0). This is a browser implementation, with an optional helper for Unix gateway operators.
 

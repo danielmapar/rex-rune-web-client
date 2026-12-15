@@ -31,6 +31,29 @@ export async function releaseWorkflows(browser, port, step, axe) {
       await page.reload();
       await page.waitForSelector(".rr-pane-canvas");
     });
+    await step("Late New Tab replies preserve the newer tab and legacy mouse modes allow selection", async () => {
+      const result = await page.evaluate(async () => {
+        const app = window.__rexRuneApp;
+        const rpc = app._rpc.bind(app);
+        let respond;
+        app._rpc = () => new Promise(resolve => { respond = resolve; });
+        const opening = app._newWindow(app.activeSessionId);
+        app._rpc = rpc;
+        await app._focusWindow(app.activeSessionId, "window:workstation-2");
+        respond({ window_id: "window:workstation-1" });
+        await opening;
+        const pane = app.panes.get(app.focusedBlockId);
+        app._handlePtyOutput(pane.blockId, new TextEncoder().encode("\x1b[?1000h"));
+        const { x, y } = pane.canvas.getBoundingClientRect();
+        pane.canvas.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: x + 20, clientY: y + 20, bubbles: true }));
+        const selected = pane.selecting;
+        window.dispatchEvent(new MouseEvent("mouseup"));
+        return [app.activeWindowId, selected];
+      });
+      assert.deepEqual(result, ["window:workstation-2", true]);
+      await page.reload();
+      await page.waitForSelector(".rr-pane-canvas");
+    });
     await step("Canvas2D cached redraw agrees after clearing the glyph cache across wide text, color and cursor changes", async () => {
       const changed = await page.evaluate(async () => {
         const { Canvas2DTerminalRenderer } = await import("/dist/renderer-canvas2d.js");

@@ -241,6 +241,8 @@ export class ConfigController {
       this.prefix = "";
       return true;
     }
+    // Auto-repeat is not a second stroke in a multi-key sequence.
+    if (this.prefix && ev.repeat) return true;
     const sequences = keys.map(key => this.prefix + key);
     this.prefix = "";
     for (const name of mode ? [mode.name, ""] : [""]) {

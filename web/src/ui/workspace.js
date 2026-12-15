@@ -72,6 +72,12 @@ import { filterTargets } from "../transport.js";
 import { CursorClock, fontOptions } from "../appearance.js";
 import { MobileKeyBar } from "./keybar.js";
 
+// Gateway input is UTF-8. Legacy byte reports would corrupt coordinates
+// above 95, so retain local selection and scrolling until SGR is enabled.
+function tracksMouse(modes) {
+  return (modes & MODE_MOUSE_SGR) && (modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY));
+}
+
 const SETTINGS_STORAGE_KEY = "rex-rune-web.settings.v1";
 const SYNC_OUTPUT_SAFETY_MS = 150;
 const MAX_HYDRATE_BYTES = 131_072;
@@ -190,6 +196,7 @@ export class RexRuneWorkspace {
     this.keyboardOpen = false;
     this._keyboardWanted = false;
     this._inputEpoch = 0;
+    this._navigation = 0;
     this._vvRaf = 0;
     this._lastVvH = 0;
     this.capabilities = { programResume: true, ...(options.capabilities || {}) };
@@ -1278,6 +1285,13 @@ export class RexRuneWorkspace {
         }
         pane.hydrating = false;
         pane.hydrated = true;
+        // Never let a later Enter execute a suffix after losing a prefix.
+        if (pane.interrupted && this._inputContext()?.pane === pane) {
+          this.modals.openConfirm({ title: "Input interrupted", danger: false,
+            message: "Input was discarded while the pane synchronized. Check the prompt before typing again.",
+            cancelLabel: "Dismiss", confirmLabel: "Review terminal", onClose: () => this._restoreTerminalFocus() });
+        }
+        pane.interrupted = false;
         pane._warnedNotReady = false;
         pane.dirty = true;
         this._flushReauthInput(bid);
@@ -3052,7 +3066,7 @@ export class RexRuneWorkspace {
       }
 
       const cm = this.wasm.cursorAndModes(pane.handle);
-      const mouseTracking = (cm.modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY)) !== 0;
+      const mouseTracking = tracksMouse(cm.modes);
       if (mouseTracking && !ev.shiftKey && ev.button <= 2) {
         pane.mouseBtnDown = ev.button;
         this._sendMouseSgr(pane.blockId, ev.button, col + 1, row + 1, true, cm.modes);
@@ -3179,7 +3193,7 @@ export class RexRuneWorkspace {
       }
       ev.preventDefault();
       const cm = this.wasm.cursorAndModes(pane.handle);
-      const mouseTracking = (cm.modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY)) !== 0;
+      const mouseTracking = tracksMouse(cm.modes);
       if (mouseTracking && !ev.shiftKey && !this._isCopyMode(pane)) {
         const rect = canvas.getBoundingClientRect();
         const { row, col } = pane.renderer.pointToCell(ev.clientX - rect.left, ev.clientY - rect.top);
@@ -3266,7 +3280,7 @@ export class RexRuneWorkspace {
         if (steps !== 0) {
           touch.accumY -= steps * ch;
           const cm = this.wasm.cursorAndModes(pane.handle);
-          const mouseTracking = (cm.modes & (MODE_MOUSE_X10 | MODE_MOUSE_BUTTON | MODE_MOUSE_ANY)) !== 0;
+          const mouseTracking = tracksMouse(cm.modes);
           if (mouseTracking && !this._isCopyMode(pane)) {
             const rect = canvas.getBoundingClientRect();
             const { row, col } = pane.renderer.pointToCell(clientX - rect.left, clientY - rect.top);
@@ -3411,8 +3425,8 @@ export class RexRuneWorkspace {
   }
 
   _sendMouseSgr(blockId, button, col1, row1, pressed, modes) {
-    // Motion (bit 32) is transient. Never let it crowd out queued typing.
-    if ((button & 32) && this.config.pending) return;
+    // Motion (bit 32) and wheel (bit 64) are transient. Never let it crowd out queued typing.
+    if ((button & (32 | 64)) && this.config.pending) return;
     if (modes & MODE_MOUSE_SGR) {
       this._sendPtyInput(blockId, `\x1b[<${button};${col1};${row1}${pressed ? "M" : "m"}`, { follow: false });
     }
@@ -3817,8 +3831,10 @@ export class RexRuneWorkspace {
 
   async _selectSession(sessionId) {
     if (!sessionId) return;
+    const navigation = ++this._navigation;
     this.activeSessionId = sessionId;
     const view = this.views.get(sessionId) || await this._refreshSessionView(sessionId);
+    if (!view || navigation !== this._navigation) return;
     const activeWin = getActiveWindow(view);
     this.activeWindowId = getWindowId(activeWin) || null;
     if (typeof window !== "undefined" && window.innerWidth <= 720 && this.settings.sidebarOpen) {
@@ -3833,6 +3849,7 @@ export class RexRuneWorkspace {
 
   async _focusWindow(sessionId, windowId) {
     if (!sessionId || !windowId) return;
+    this._navigation++;
     // Short-circuit click on already-active tab so human-paced double-click (120ms) isn't broken by toolbar DOM replacement (F-2-7)!
     if (sessionId === this.activeSessionId && windowId === this.activeWindowId) {
       if (typeof window !== "undefined" && window.innerWidth <= 720 && this.settings.sidebarOpen) {
@@ -3874,6 +3891,7 @@ export class RexRuneWorkspace {
     this.navIndex = nextIdx;
     const entry = this.navHistory[nextIdx];
     this.activeSessionId = entry.sessionId;
+    this._navigation++;
     this.activeWindowId = entry.windowId;
     this._renderAll();
     this._syncSubscriptions();
@@ -4018,9 +4036,15 @@ export class RexRuneWorkspace {
 
   async _newWindow(sessionId) {
     if (!sessionId) return;
+    const navigation = ++this._navigation, gen = this.connGen, slot = this.slots.selectionEpoch;
     try {
       const res = await this._rpc(rexRpc.newWindow(sessionId));
-      await this._refreshSessionView(sessionId);
+      const view = await this._refreshSessionView(sessionId, gen);
+      if (!view || gen !== this.connGen || this.slotClosed) return;
+      if (navigation !== this._navigation || slot !== this.slots.selectionEpoch) {
+        this._scheduleChromeRender();
+        return;
+      }
       if (res?.window_id) this.activeWindowId = res.window_id;
       this.activeSessionId = sessionId;
       this._renderAll({ focusTerminal: true });
@@ -4517,6 +4541,14 @@ export class RexRuneWorkspace {
     return this._isBlockVisible(blockId);
   }
 
+  _refusePaste(blockId) {
+    if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
+    else {
+      const pane = this.panes.get(blockId);
+      if (pane?.hydrating && this._inputContext()?.pane === pane) pane.interrupted = true;
+    }
+  }
+
   async _pasteFromClipboard(blockId = this.focusedBlockId) {
     if (!blockId) return;
     const pane = this.panes.get(blockId);
@@ -4528,10 +4560,7 @@ export class RexRuneWorkspace {
       expectedWindow: this.activeWindowId,
       expectedPane: pane,
     };
-    if (!this._canDispatchPaste(guard)) {
-      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-      return;
-    }
+    if (!this._canDispatchPaste(guard)) return this._refusePaste(blockId);
     if (this.config.pending) return this.config.discard(this.config.pending);
     this.pendingClipboardReads.set(blockId, (this.pendingClipboardReads.get(blockId) || 0) + 1);
     try {
@@ -4572,10 +4601,7 @@ export class RexRuneWorkspace {
     } = {},
   ) {
     const guard = { blockId, expectedGen, expectedSession, expectedWindow, expectedPane, selectionEpoch };
-    if (!this._canDispatchPaste(guard)) {
-      if (this._isReauthBuffering(blockId)) this._poisonReauthBuffer(blockId);
-      return;
-    }
+    if (!this._canDispatchPaste(guard)) return this._refusePaste(blockId);
     // A later Enter cannot safely submit a command missing its pasted text.
     if (this.config.pending) return this.config.discard(this.config.pending);
     const { text, stripped } = sanitizePasteText(rawText);
@@ -4678,6 +4704,8 @@ export class RexRuneWorkspace {
     ) {
       return this._bufferReauthInput(blockId, data);
     }
+    if (!follow) return false;
+    if (this.connState === "connected") pane.interrupted = true;
     if (!pane._warnedNotReady) {
       pane._warnedNotReady = true;
       this._toast(
